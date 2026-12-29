@@ -6,7 +6,6 @@
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mferror.h>
-#include <mftransform.h>
 #include <wmcodecdsp.h>
 #include <codecapi.h>
 #include <cstdio>
@@ -45,19 +44,6 @@ struct IMFTranscodeProfile : public IUnknown {
 
 template<class T> static void SafeRelease(T **p) { if (p && *p) { (*p)->Release(); *p = nullptr; } }
 
-// Some MinGW-w64 header versions omit this Media Foundation attribute GUID.
-// Value from the Windows SDK definition of MF_TOPOLOGY_HARDWARE_MODE.
-static const GUID kMFTopologyHardwareModeAttribute = {
-    0xd2d362fd, 0x4e4f, 0x4191,
-    { 0xa5, 0x79, 0xc6, 0x18, 0xb6, 0x67, 0x06, 0xaf }
-};
-
-// Some MinGW-w64 headers omit MF_TRANSCODE_DONOT_INSERT_ENCODER.
-static const GUID kMFTranscodeDoNotInsertEncoderAttribute = {
-    0xf45aa7ce, 0xab24, 0x4012,
-    { 0xa1, 0x1b, 0xdc, 0x82, 0x20, 0x20, 0x14, 0x10 }
-};
-
 struct VideoProfile { UINT32 profile, fpsNum, fpsDen, width, height, bitrate; };
 struct AudioProfile { UINT32 rate, channels, bits, bytesPerSec, aacProfile; };
 
@@ -70,8 +56,6 @@ static const VideoProfile kVideoProfiles[] = {
     { eAVEncH264VProfile_Main, 25, 1, 720, 576, 10000000 },
     { eAVEncH264VProfile_Main, 30, 1, 352, 288, 10000000 },
 };
-static constexpr UINT32 kHevcHardwareBitrate = 1000000; // Match the known-good hevc_qsv test command.
-
 static const AudioProfile kAudioProfiles[] = {
     { 96000, 2, 16, 24000, 0x29 },
     { 48000, 2, 16, 24000, 0x29 },
@@ -100,99 +84,6 @@ static HRESULT GetSourceDuration(IMFMediaSource *source, MFTIME *duration) {
     HRESULT hr = source->CreatePresentationDescriptor(&pd);
     if (SUCCEEDED(hr)) hr = pd->GetUINT64(MF_PD_DURATION, reinterpret_cast<UINT64 *>(duration));
     SafeRelease(&pd);
-    return hr;
-}
-
-static HRESULT GetSourceVideoMediaType(IMFMediaSource *source, IMFMediaType **out) {
-    if (!source || !out) return E_POINTER;
-    *out = nullptr;
-
-    IMFPresentationDescriptor *presentation = nullptr;
-    HRESULT hr = source->CreatePresentationDescriptor(&presentation);
-    DWORD streamCount = 0;
-    if (SUCCEEDED(hr)) hr = presentation->GetStreamDescriptorCount(&streamCount);
-
-    for (DWORD i = 0; SUCCEEDED(hr) && i < streamCount && !*out; ++i) {
-        BOOL selected = FALSE;
-        IMFStreamDescriptor *stream = nullptr;
-        IMFMediaTypeHandler *handler = nullptr;
-
-        hr = presentation->GetStreamDescriptorByIndex(i, &selected, &stream);
-        if (SUCCEEDED(hr) && selected)
-            hr = stream->GetMediaTypeHandler(&handler);
-
-        GUID majorType = GUID_NULL;
-        if (SUCCEEDED(hr) && selected)
-            hr = handler->GetMajorType(&majorType);
-
-        if (SUCCEEDED(hr) && selected && majorType == MFMediaType_Video)
-            hr = handler->GetCurrentMediaType(out);
-
-        SafeRelease(&handler);
-        SafeRelease(&stream);
-    }
-
-    if (SUCCEEDED(hr) && !*out) hr = MF_E_INVALIDMEDIATYPE;
-    SafeRelease(&presentation);
-    return hr;
-}
-
-static HRESULT CreateVideoTypeFromSource(
-    IMFMediaType *sourceType,
-    REFGUID subtype,
-    IMFMediaType **out) {
-    if (!sourceType || !out) return E_POINTER;
-    *out = nullptr;
-
-    UINT32 width = 0, height = 0, fpsNum = 0, fpsDen = 0;
-    HRESULT hr = MFGetAttributeSize(sourceType, MF_MT_FRAME_SIZE, &width, &height);
-    if (SUCCEEDED(hr))
-        hr = MFGetAttributeRatio(sourceType, MF_MT_FRAME_RATE, &fpsNum, &fpsDen);
-
-    IMFMediaType *type = nullptr;
-    if (SUCCEEDED(hr)) hr = MFCreateMediaType(&type);
-    if (SUCCEEDED(hr)) hr = type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-    if (SUCCEEDED(hr)) hr = type->SetGUID(MF_MT_SUBTYPE, subtype);
-    if (SUCCEEDED(hr)) hr = MFSetAttributeSize(type, MF_MT_FRAME_SIZE, width, height);
-    if (SUCCEEDED(hr)) hr = MFSetAttributeRatio(type, MF_MT_FRAME_RATE, fpsNum, fpsDen);
-
-    UINT32 parNum = 1, parDen = 1;
-    if (SUCCEEDED(MFGetAttributeRatio(sourceType, MF_MT_PIXEL_ASPECT_RATIO, &parNum, &parDen)))
-        hr = MFSetAttributeRatio(type, MF_MT_PIXEL_ASPECT_RATIO, parNum, parDen);
-    else if (SUCCEEDED(hr))
-        hr = MFSetAttributeRatio(type, MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
-
-    UINT32 interlaceMode = MFVideoInterlace_Progressive;
-    if (SUCCEEDED(sourceType->GetUINT32(MF_MT_INTERLACE_MODE, &interlaceMode)) && SUCCEEDED(hr))
-        hr = type->SetUINT32(MF_MT_INTERLACE_MODE, interlaceMode);
-    else if (SUCCEEDED(hr))
-        hr = type->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
-
-    if (SUCCEEDED(hr)) {
-        *out = type;
-        type = nullptr;
-    }
-    SafeRelease(&type);
-    return hr;
-}
-
-static HRESULT CreateHevcHardwareVideoAttributes(
-    IMFMediaType *sourceType,
-    IMFAttributes **out) {
-    if (!out) return E_POINTER;
-    *out = nullptr;
-
-    IMFMediaType *type = nullptr;
-    HRESULT hr = CreateVideoTypeFromSource(sourceType, MFVideoFormat_HEVC, &type);
-    if (SUCCEEDED(hr)) hr = type->SetUINT32(MF_MT_AVG_BITRATE, kHevcHardwareBitrate);
-    if (SUCCEEDED(hr)) hr = type->SetUINT32(
-        kMFTranscodeDoNotInsertEncoderAttribute, TRUE);
-
-    if (SUCCEEDED(hr)) {
-        *out = type;
-        type = nullptr;
-    }
-    SafeRelease(&type);
     return hr;
 }
 
@@ -232,9 +123,7 @@ static HRESULT CreateAudioAttributes(unsigned index, IMFAttributes **out) {
     return hr;
 }
 
-static HRESULT CreateTranscodeProfile(unsigned audioIndex, unsigned videoIndex,
-                                        bool hardwareHevc, IMFMediaType *sourceVideoType,
-                                        IMFTranscodeProfile **out) {
+static HRESULT CreateTranscodeProfile(unsigned audioIndex, unsigned videoIndex, IMFTranscodeProfile **out) {
     if (!out) return E_POINTER;
     *out = nullptr;
     IMFTranscodeProfile *profile = nullptr;
@@ -242,26 +131,15 @@ static HRESULT CreateTranscodeProfile(unsigned audioIndex, unsigned videoIndex,
     HRESULT hr = MFCreateTranscodeProfile(&profile);
     if (SUCCEEDED(hr)) hr = CreateAudioAttributes(audioIndex, &audio);
     if (SUCCEEDED(hr)) hr = profile->SetAudioAttributes(audio);
-    if (SUCCEEDED(hr)) {
-        hr = hardwareHevc
-            ? CreateHevcHardwareVideoAttributes(sourceVideoType, &video)
-            : CreateVideoAttributes(videoIndex, &video);
-    }
+    if (SUCCEEDED(hr)) hr = CreateVideoAttributes(videoIndex, &video);
     if (SUCCEEDED(hr)) hr = profile->SetVideoAttributes(video);
-    if (SUCCEEDED(hr)) hr = MFCreateAttributes(&container, 2);
+    if (SUCCEEDED(hr)) hr = MFCreateAttributes(&container, 1);
     if (SUCCEEDED(hr)) hr = container->SetGUID(MF_TRANSCODE_CONTAINERTYPE, MFTranscodeContainerType_MPEG4);
-    // Allow Media Foundation to use hardware transforms when a compatible MFT is available.
-    // The topology loader may still fall back to software transforms.
-    if (SUCCEEDED(hr)) hr = container->SetUINT32(
-        MF_TRANSCODE_TOPOLOGYMODE,
-        MF_TRANSCODE_TOPOLOGYMODE_HARDWARE_ALLOWED);
     if (SUCCEEDED(hr)) hr = profile->SetContainerAttributes(container);
     if (SUCCEEDED(hr)) { *out = profile; profile = nullptr; }
     SafeRelease(&container); SafeRelease(&video); SafeRelease(&audio); SafeRelease(&profile);
     return hr;
 }
-
-static void ReportResolvedTopologyHardware(IMFMediaEvent *event);
 
 class Session final : public IMFAsyncCallback {
 public:
@@ -303,20 +181,8 @@ public:
         if (SUCCEEDED(hr)) hr = ev->GetStatus(&eventStatus);
         if (SUCCEEDED(hr) && FAILED(eventStatus)) hr = eventStatus;
         if (SUCCEEDED(hr)) {
-            if (type == MESessionTopologyStatus) ReportResolvedTopologyHardware(ev);
             if (type == MESessionEnded) hr = session_->Close();
             else if (type == MESessionClosed) { InterlockedExchange(&closed_, 1); SetEvent(event_); }
-        }
-        if (FAILED(eventStatus)) {
-            const wchar_t *eventName =
-                (type == MESessionTopologySet) ? L"MESessionTopologySet" :
-                (type == MESessionTopologyStatus) ? L"MESessionTopologyStatus" :
-                (type == MESourceSeeked) ? L"MESourceSeeked" :
-                L"Media Foundation event";
-            std::fwprintf(stderr,
-                L"%ls (event %u) failed: HRESULT 0x%08lX\n",
-                eventName, static_cast<unsigned>(type),
-                static_cast<unsigned long>(eventStatus));
         }
         if (SUCCEEDED(hr) && type != MESessionClosed) hr = session_->BeginGetEvent(this, nullptr);
         if (FAILED(hr)) {
@@ -366,345 +232,6 @@ private:
     volatile LONG closed_;
 };
 
-static bool IsVideoEncoderNode(IMFTopologyNode *node) {
-    IMFMediaType *inputType = nullptr;
-    IMFMediaType *outputType = nullptr;
-    bool isEncoder = false;
-
-    HRESULT hr = MFGetTopoNodeCurrentType(node, 0, FALSE, &inputType);
-    if (SUCCEEDED(hr)) hr = MFGetTopoNodeCurrentType(node, 0, TRUE, &outputType);
-
-    if (SUCCEEDED(hr)) {
-        GUID inputMajor = GUID_NULL;
-        GUID outputMajor = GUID_NULL;
-        BOOL inputCompressed = TRUE;
-        BOOL outputCompressed = FALSE;
-
-        hr = inputType->GetMajorType(&inputMajor);
-        if (SUCCEEDED(hr)) hr = outputType->GetMajorType(&outputMajor);
-        if (SUCCEEDED(hr)) hr = inputType->IsCompressedFormat(&inputCompressed);
-        if (SUCCEEDED(hr)) hr = outputType->IsCompressedFormat(&outputCompressed);
-
-        isEncoder = SUCCEEDED(hr) &&
-                    inputMajor == MFMediaType_Video &&
-                    outputMajor == MFMediaType_Video &&
-                    !inputCompressed &&
-                    outputCompressed;
-    }
-
-    SafeRelease(&outputType);
-    SafeRelease(&inputType);
-    return isEncoder;
-}
-
-static void ReportResolvedTopologyHardware(IMFMediaEvent *event) {
-    UINT32 topologyStatus = MF_TOPOSTATUS_INVALID;
-    if (FAILED(event->GetUINT32(MF_EVENT_TOPOLOGY_STATUS, &topologyStatus)) ||
-        topologyStatus != MF_TOPOSTATUS_READY) {
-        return;
-    }
-
-    PROPVARIANT value;
-    PropVariantInit(&value);
-    IMFTopology *topology = nullptr;
-    HRESULT hr = event->GetValue(&value);
-    if (SUCCEEDED(hr) && value.vt == VT_UNKNOWN && value.punkVal) {
-        hr = value.punkVal->QueryInterface(IID_PPV_ARGS(&topology));
-    } else if (SUCCEEDED(hr)) {
-        hr = E_UNEXPECTED;
-    }
-    PropVariantClear(&value);
-
-    if (FAILED(hr) || !topology) {
-        std::printf("\nResolved topology: could not inspect hardware transforms.\n");
-        SafeRelease(&topology);
-        return;
-    }
-
-    WORD nodeCount = 0;
-    hr = topology->GetNodeCount(&nodeCount);
-    UINT32 hardwareMfts = 0;
-    UINT32 videoEncoders = 0;
-    UINT32 hardwareVideoEncoders = 0;
-
-    for (WORD i = 0; SUCCEEDED(hr) && i < nodeCount; ++i) {
-        IMFTopologyNode *node = nullptr;
-        MF_TOPOLOGY_TYPE nodeType = MF_TOPOLOGY_MAX;
-
-        hr = topology->GetNode(i, &node);
-        if (SUCCEEDED(hr)) hr = node->GetNodeType(&nodeType);
-
-        if (SUCCEEDED(hr) && nodeType == MF_TOPOLOGY_TRANSFORM_NODE) {
-            UINT32 urlLength = 0;
-            const bool isHardwareMft =
-                SUCCEEDED(node->GetStringLength(MFT_ENUM_HARDWARE_URL_Attribute, &urlLength));
-
-            if (isHardwareMft) ++hardwareMfts;
-
-            if (IsVideoEncoderNode(node)) {
-                ++videoEncoders;
-                if (isHardwareMft) ++hardwareVideoEncoders;
-            }
-        }
-
-        SafeRelease(&node);
-    }
-
-    if (SUCCEEDED(hr)) {
-        std::printf("\nResolved topology: %u hardware MFT(s).\n", hardwareMfts);
-        if (videoEncoders == 0) {
-            std::printf("Video encoder transform: not identified.\n");
-        } else {
-            std::printf("Video encoder transform(s): %u (hardware: %u).\n",
-                        videoEncoders, hardwareVideoEncoders);
-        }
-    } else {
-        std::printf("\nResolved topology: inspection failed (HRESULT 0x%08lX).\n",
-                    static_cast<unsigned long>(hr));
-    }
-
-    SafeRelease(&topology);
-}
-
-static void ReportHardwareVideoEncoders(REFGUID outputSubtype, PCWSTR codecName) {
-    // Match the common hardware encoder input surface format and requested bitstream format.
-    // This avoids listing MFTs that advertise the output codec but cannot accept NV12 input.
-    MFT_REGISTER_TYPE_INFO inputType = { MFMediaType_Video, MFVideoFormat_NV12 };
-    MFT_REGISTER_TYPE_INFO outputType = { MFMediaType_Video, outputSubtype };
-    IMFActivate **activations = nullptr;
-    UINT32 count = 0;
-
-    HRESULT hr = MFTEnumEx(
-        MFT_CATEGORY_VIDEO_ENCODER,
-        MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
-        &inputType,
-        &outputType,
-        &activations,
-        &count);
-
-    if (FAILED(hr)) {
-        std::wprintf(L"Hardware %ls encoders: enumeration failed (HRESULT 0x%08lX).\n",
-                     codecName, static_cast<unsigned long>(hr));
-    } else if (count == 0) {
-        std::wprintf(L"Hardware %ls encoders: none registered with Media Foundation.\n",
-                     codecName);
-    } else {
-        std::wprintf(L"Hardware %ls encoders accepting NV12 input: %u\n",
-                     codecName, count);
-
-        for (UINT32 i = 0; i < count; ++i) {
-            LPWSTR name = nullptr;
-            UINT32 nameLength = 0;
-            GUID clsid = GUID_NULL;
-            WCHAR clsidText[64] = {};
-
-            HRESULT nameHr = activations[i]->GetAllocatedString(
-                MFT_FRIENDLY_NAME_Attribute, &name, &nameLength);
-            HRESULT clsidHr = activations[i]->GetGUID(
-                MFT_TRANSFORM_CLSID_Attribute, &clsid);
-
-            std::wprintf(L"  - %ls", SUCCEEDED(nameHr) && name ? name : L"(unnamed encoder)");
-
-            if (SUCCEEDED(clsidHr) && StringFromGUID2(clsid, clsidText, ARRAYSIZE(clsidText)) > 0) {
-                std::wprintf(L"  CLSID: %ls", clsidText);
-            }
-            std::wprintf(L"\n");
-
-            if (name) CoTaskMemFree(name);
-            SafeRelease(&activations[i]);
-        }
-    }
-
-    if (activations) {
-        for (UINT32 i = 0; i < count; ++i) SafeRelease(&activations[i]);
-        CoTaskMemFree(activations);
-    }
-}
-
-static HRESULT IsVideoSourceNode(IMFTopologyNode *node, bool *isVideo) {
-    if (!node || !isVideo) return E_POINTER;
-    *isVideo = false;
-
-    IMFStreamDescriptor *streamDescriptor = nullptr;
-    IMFMediaTypeHandler *handler = nullptr;
-    HRESULT hr = node->GetUnknown(
-        MF_TOPONODE_STREAM_DESCRIPTOR,
-        IID_PPV_ARGS(&streamDescriptor));
-    if (SUCCEEDED(hr)) hr = streamDescriptor->GetMediaTypeHandler(&handler);
-
-    GUID majorType = GUID_NULL;
-    if (SUCCEEDED(hr)) hr = handler->GetMajorType(&majorType);
-    if (SUCCEEDED(hr)) *isVideo = (majorType == MFMediaType_Video);
-
-    SafeRelease(&handler);
-    SafeRelease(&streamDescriptor);
-    return hr;
-}
-
-static HRESULT CreateHevcEncoderPreferredTypes(
-    IMFMediaType *sourceType,
-    IMFMediaType **inputType,
-    IMFMediaType **outputType) {
-    if (!sourceType || !inputType || !outputType) return E_POINTER;
-    *inputType = nullptr;
-    *outputType = nullptr;
-
-    IMFMediaType *input = nullptr;
-    IMFMediaType *output = nullptr;
-    HRESULT hr = CreateVideoTypeFromSource(sourceType, MFVideoFormat_NV12, &input);
-    if (SUCCEEDED(hr))
-        hr = CreateVideoTypeFromSource(sourceType, MFVideoFormat_HEVC, &output);
-    if (SUCCEEDED(hr))
-        hr = output->SetUINT32(MF_MT_AVG_BITRATE, kHevcHardwareBitrate);
-
-    if (SUCCEEDED(hr)) {
-        *inputType = input;
-        input = nullptr;
-        *outputType = output;
-        output = nullptr;
-    }
-
-    SafeRelease(&output);
-    SafeRelease(&input);
-    return hr;
-}
-
-static HRESULT InsertHardwareHevcEncoder(
-    IMFTopology *topology,
-    IMFMediaType *sourceVideoType) {
-    if (!topology || !sourceVideoType) return E_POINTER;
-
-    // Select the Intel-class hardware encoder by its registered NV12 -> HEVC types.
-    MFT_REGISTER_TYPE_INFO inputType = { MFMediaType_Video, MFVideoFormat_NV12 };
-    MFT_REGISTER_TYPE_INFO outputType = { MFMediaType_Video, MFVideoFormat_HEVC };
-    IMFActivate **activations = nullptr;
-    UINT32 activationCount = 0;
-
-    HRESULT hr = MFTEnumEx(
-        MFT_CATEGORY_VIDEO_ENCODER,
-        MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
-        &inputType,
-        &outputType,
-        &activations,
-        &activationCount);
-
-    if (FAILED(hr)) return hr;
-    if (activationCount == 0) {
-        CoTaskMemFree(activations);
-        return MF_E_TOPO_CODEC_NOT_FOUND;
-    }
-
-    LPWSTR encoderName = nullptr;
-    UINT32 encoderNameLength = 0;
-    if (SUCCEEDED(activations[0]->GetAllocatedString(
-            MFT_FRIENDLY_NAME_Attribute, &encoderName, &encoderNameLength)) &&
-        encoderName) {
-        std::wprintf(L"Selected hardware video encoder: %ls\n", encoderName);
-        CoTaskMemFree(encoderName);
-    }
-
-    IMFTopologyNode *videoSourceNode = nullptr;
-    IMFTopologyNode *downstreamNode = nullptr;
-    IMFTopologyNode *encoderNode = nullptr;
-    IMFMediaType *encoderInputType = nullptr;
-    IMFMediaType *encoderOutputType = nullptr;
-    DWORD sourceOutputIndex = 0;
-    DWORD downstreamInputIndex = 0;
-
-    WORD nodeCount = 0;
-    hr = topology->GetNodeCount(&nodeCount);
-    for (WORD i = 0; SUCCEEDED(hr) && i < nodeCount && !videoSourceNode; ++i) {
-        IMFTopologyNode *node = nullptr;
-        MF_TOPOLOGY_TYPE nodeType = MF_TOPOLOGY_MAX;
-        hr = topology->GetNode(i, &node);
-        if (SUCCEEDED(hr)) hr = node->GetNodeType(&nodeType);
-
-        if (SUCCEEDED(hr) && nodeType == MF_TOPOLOGY_SOURCESTREAM_NODE) {
-            bool isVideo = false;
-            HRESULT streamHr = IsVideoSourceNode(node, &isVideo);
-            if (SUCCEEDED(streamHr) && isVideo) {
-                DWORD outputCount = 0;
-                streamHr = node->GetOutputCount(&outputCount);
-                for (DWORD outputIndex = 0;
-                     SUCCEEDED(streamHr) && outputIndex < outputCount;
-                     ++outputIndex) {
-                    IMFTopologyNode *candidateDownstream = nullptr;
-                    DWORD candidateInputIndex = 0;
-                    HRESULT linkHr = node->GetOutput(
-                        outputIndex, &candidateDownstream, &candidateInputIndex);
-                    if (SUCCEEDED(linkHr)) {
-                        videoSourceNode = node;
-                        videoSourceNode->AddRef();
-                        downstreamNode = candidateDownstream;
-                        sourceOutputIndex = outputIndex;
-                        downstreamInputIndex = candidateInputIndex;
-                        break;
-                    }
-                    SafeRelease(&candidateDownstream);
-                }
-            }
-        }
-        SafeRelease(&node);
-    }
-
-    if (SUCCEEDED(hr) && (!videoSourceNode || !downstreamNode))
-        hr = MF_E_NOT_FOUND;
-
-    if (SUCCEEDED(hr))
-        hr = CreateHevcEncoderPreferredTypes(
-            sourceVideoType, &encoderInputType, &encoderOutputType);
-    if (SUCCEEDED(hr))
-        hr = MFCreateTopologyNode(MF_TOPOLOGY_TRANSFORM_NODE, &encoderNode);
-    if (SUCCEEDED(hr))
-        hr = encoderNode->SetObject(activations[0]);
-
-    // The encoder accepts NV12. Leave the compressed-source decode stage to the
-    // Media Session's topology loader so it can configure its normal DXVA path.
-    if (SUCCEEDED(hr))
-        hr = encoderNode->SetOutputPrefType(0, encoderOutputType);
-    if (SUCCEEDED(hr))
-        hr = encoderNode->SetInputPrefType(0, encoderInputType);
-    if (SUCCEEDED(hr))
-        hr = topology->AddNode(encoderNode);
-
-    bool disconnected = false;
-    bool sourceToEncoderConnected = false;
-    bool encoderToSinkConnected = false;
-
-    if (SUCCEEDED(hr)) {
-        hr = videoSourceNode->DisconnectOutput(sourceOutputIndex);
-        disconnected = SUCCEEDED(hr);
-    }
-    if (SUCCEEDED(hr)) {
-        hr = videoSourceNode->ConnectOutput(sourceOutputIndex, encoderNode, 0);
-        sourceToEncoderConnected = SUCCEEDED(hr);
-    }
-    if (SUCCEEDED(hr)) {
-        hr = encoderNode->ConnectOutput(0, downstreamNode, downstreamInputIndex);
-        encoderToSinkConnected = SUCCEEDED(hr);
-    }
-
-    // Restore the original source-to-sink connection if wiring fails.
-    if (FAILED(hr)) {
-        if (encoderToSinkConnected) encoderNode->DisconnectOutput(0);
-        if (sourceToEncoderConnected)
-            videoSourceNode->DisconnectOutput(sourceOutputIndex);
-        if (disconnected)
-            videoSourceNode->ConnectOutput(
-                sourceOutputIndex, downstreamNode, downstreamInputIndex);
-    }
-
-    SafeRelease(&encoderNode);
-    SafeRelease(&encoderOutputType);
-    SafeRelease(&encoderInputType);
-    SafeRelease(&downstreamNode);
-    SafeRelease(&videoSourceNode);
-
-    for (UINT32 i = 0; i < activationCount; ++i) SafeRelease(&activations[i]);
-    CoTaskMemFree(activations);
-    return hr;
-}
-
 static HRESULT RunSession(Session *session, MFTIME duration) {
     unsigned last = 0;
     for (;;) {
@@ -721,91 +248,50 @@ static HRESULT RunSession(Session *session, MFTIME duration) {
     }
 }
 
-static HRESULT EncodeFile(PCWSTR input, PCWSTR output,
-                          unsigned audioIndex, unsigned videoIndex,
-                          bool hardwareHevc) {
+static HRESULT EncodeFile(PCWSTR input, PCWSTR output, unsigned audioIndex, unsigned videoIndex) {
     IMFMediaSource *source = nullptr;
-    IMFMediaType *sourceVideoType = nullptr;
     IMFTranscodeProfile *profile = nullptr;
     IMFTopology *topology = nullptr;
     Session *session = nullptr;
     MFTIME duration = 0;
     HRESULT hr = CreateMediaSource(input, &source);
     if (SUCCEEDED(hr)) hr = GetSourceDuration(source, &duration);
-    if (SUCCEEDED(hr) && hardwareHevc)
-        hr = GetSourceVideoMediaType(source, &sourceVideoType);
-    if (SUCCEEDED(hr)) hr = CreateTranscodeProfile(
-        audioIndex, videoIndex, hardwareHevc, sourceVideoType, &profile);
+    if (SUCCEEDED(hr)) hr = CreateTranscodeProfile(audioIndex, videoIndex, &profile);
     if (SUCCEEDED(hr)) hr = MFCreateTranscodeTopology(source, output, profile, &topology);
-    if (SUCCEEDED(hr) && hardwareHevc)
-        hr = InsertHardwareHevcEncoder(topology, sourceVideoType);
-    // Explicitly enable hardware MFTs on the topology before passing it to the Media Session.
-    if (SUCCEEDED(hr)) hr = topology->SetUINT32(
-        kMFTopologyHardwareModeAttribute,
-        MFTOPOLOGY_HWMODE_USE_HARDWARE);
     if (SUCCEEDED(hr)) hr = Session::Create(&session);
     if (SUCCEEDED(hr)) hr = session->Start(topology);
     if (SUCCEEDED(hr)) hr = RunSession(session, duration);
     if (source) source->Shutdown();
     if (session) session->Release();
-    SafeRelease(&topology);
-    SafeRelease(&profile);
-    SafeRelease(&sourceVideoType);
-    SafeRelease(&source);
+    SafeRelease(&topology); SafeRelease(&profile); SafeRelease(&source);
     return hr;
 }
 
 static void Usage() {
     std::fwprintf(stderr,
         L"MF MP4 Encoder (Media Foundation)\n\n"
-        L"Usage: mfmp4.exe input-file output.mp4 [options]\n\n"
-        L"Codec options (currently supported):\n"
-        L"  -c:v h264       H.264 video (default, automatic encoder)\n"
-        L"  -c:v hevc_hw    HEVC video using Intel hardware encoder\n"
-        L"  -c:a aac        AAC audio (default)\n"
-        L"  -h, --help      Show this help\n");
+        L"Usage: mfmp4.exe input-file output.mp4 [audio-profile] [video-profile]\n\n"
+        L"Audio profiles (default 1):\n"
+        L"  0  96 kHz stereo AAC, 192 kb/s\n"
+        L"  1  48 kHz stereo AAC, 192 kb/s\n"
+        L"  2  44.1 kHz stereo AAC, 128 kb/s\n"
+        L"  3  44.1 kHz stereo AAC,  96 kb/s\n\n"
+        L"Video profiles (default 5):\n"
+        L"  0  H.264 Baseline, 176x144, 15 fps, 128 kb/s\n"
+        L"  1  H.264 Baseline, 352x288, 15 fps, 384 kb/s\n"
+        L"  2  H.264 Baseline, 352x288, 30 fps, 384 kb/s\n"
+        L"  3  H.264 Baseline, 320x240, 29.97 fps, 529 kb/s\n"
+        L"  4  H.264 Baseline, 720x576, 15 fps, 4 Mb/s\n"
+        L"  5  H.264 Main, 720x576, 25 fps, 10 Mb/s\n"
+        L"  6  H.264 Main, 352x288, 30 fps, 10 Mb/s\n");
 }
 
 int wmain(int argc, wchar_t **argv) {
-    if (argc == 2 && (_wcsicmp(argv[1], L"-h") == 0 ||
-                      _wcsicmp(argv[1], L"--help") == 0)) {
-        Usage();
-        return 0;
-    }
-    if (argc < 3) { Usage(); return 2; }
-
-    bool hardwareHevc = false;
-    for (int i = 3; i < argc; ++i) {
-        if (i + 1 >= argc) {
-            std::fwprintf(stderr, L"Missing value for option: %ls\n", argv[i]);
-            Usage();
-            return 2;
-        }
-        PCWSTR option = argv[i++];
-        PCWSTR value = argv[i];
-
-        if (_wcsicmp(option, L"-c:v") == 0) {
-            if (_wcsicmp(value, L"h264") == 0) {
-                hardwareHevc = false;
-            } else if (_wcsicmp(value, L"hevc_hw") == 0) {
-                hardwareHevc = true;
-            } else {
-                std::fwprintf(stderr,
-                    L"Unsupported video codec: %ls (currently supported: h264, hevc_hw)\n", value);
-                return 2;
-            }
-        } else if (_wcsicmp(option, L"-c:a") == 0) {
-            if (_wcsicmp(value, L"aac") != 0) {
-                std::fwprintf(stderr,
-                    L"Unsupported audio codec: %ls (currently supported: aac)\n", value);
-                return 2;
-            }
-        } else {
-            std::fwprintf(stderr, L"Unknown option: %ls\n", option);
-            Usage();
-            return 2;
-        }
-    }
+    if (argc < 3 || argc > 5) { Usage(); return 2; }
+    unsigned audio = 1, video = 5;
+    if (argc >= 4) audio = static_cast<unsigned>(wcstoul(argv[3], nullptr, 10));
+    if (argc >= 5) video = static_cast<unsigned>(wcstoul(argv[4], nullptr, 10));
+    if (audio >= ARRAYSIZE(kAudioProfiles) || video >= ARRAYSIZE(kVideoProfiles)) { Usage(); return 2; }
 
     HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     bool comInitialized = SUCCEEDED(hr);
@@ -813,9 +299,7 @@ int wmain(int argc, wchar_t **argv) {
     if (SUCCEEDED(hr)) hr = MFStartup(MF_VERSION);
     if (SUCCEEDED(hr)) {
         std::wprintf(L"Input : %ls\nOutput: %ls\n", argv[1], argv[2]);
-        ReportHardwareVideoEncoders(MFVideoFormat_HEVC, L"HEVC");
-        ReportHardwareVideoEncoders(MFVideoFormat_H264, L"H.264");
-        hr = EncodeFile(argv[1], argv[2], 1, 5, hardwareHevc);
+        hr = EncodeFile(argv[1], argv[2], audio, video);
         MFShutdown();
     }
     if (comInitialized) CoUninitialize();
