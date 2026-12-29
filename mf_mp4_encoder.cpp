@@ -599,7 +599,7 @@ static HRESULT InsertHardwareHevcEncoder(
     if (SUCCEEDED(activations[0]->GetAllocatedString(
             MFT_FRIENDLY_NAME_Attribute, &encoderName, &encoderNameLength)) &&
         encoderName) {
-        std::wprintf(L"Selected hardware video encoder: %ls\\n", encoderName);
+        std::wprintf(L"Selected hardware video encoder: %ls\n", encoderName);
         CoTaskMemFree(encoderName);
     }
 
