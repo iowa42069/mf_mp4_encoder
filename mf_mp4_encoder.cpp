@@ -357,7 +357,7 @@ static HRESULT SelectVideoEncoder(IMFTopology *topology, PCWSTR alias, const GUI
     }
 
 
-    std::fwprintf(stderr, L"  Diagnostic pass complete; no encoder assigned yet.\\n");
+    std::fwprintf(stderr, L"  Diagnostic pass complete; no encoder assigned yet.\n");
     hr = MF_E_TOPO_CODEC_NOT_FOUND;
     for (UINT32 i = 0; i < count; ++i) activations[i]->Release();
     CoTaskMemFree(activations);
