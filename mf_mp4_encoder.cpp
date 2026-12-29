@@ -289,7 +289,7 @@ static void ReportResolvedTopologyHardware(IMFMediaEvent *event) {
     PropVariantClear(&value);
 
     if (FAILED(hr) || !topology) {
-        std::printf("\\nResolved topology: could not inspect hardware transforms.\\n");
+        std::printf("\nResolved topology: could not inspect hardware transforms.\n");
         SafeRelease(&topology);
         return;
     }
@@ -324,15 +324,15 @@ static void ReportResolvedTopologyHardware(IMFMediaEvent *event) {
     }
 
     if (SUCCEEDED(hr)) {
-        std::printf("\\nResolved topology: %u hardware MFT(s).\\n", hardwareMfts);
+        std::printf("\nResolved topology: %u hardware MFT(s).\n", hardwareMfts);
         if (videoEncoders == 0) {
-            std::printf("Video encoder transform: not identified.\\n");
+            std::printf("Video encoder transform: not identified.\n");
         } else {
-            std::printf("Video encoder transform(s): %u (hardware: %u).\\n",
+            std::printf("Video encoder transform(s): %u (hardware: %u).\n",
                         videoEncoders, hardwareVideoEncoders);
         }
     } else {
-        std::printf("\\nResolved topology: inspection failed (HRESULT 0x%08lX).\\n",
+        std::printf("\nResolved topology: inspection failed (HRESULT 0x%08lX).\n",
                     static_cast<unsigned long>(hr));
     }
 
