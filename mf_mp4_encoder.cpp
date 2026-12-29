@@ -272,7 +272,7 @@ public:
                 ? L"MESessionTopologySet"
                 : type == MEError ? L"MEError" : L"unknown";
             std::fwprintf(stderr,
-                L"Media Session event %ls (%u) reported failure: HRESULT 0x%08lX\\n",
+                L"Media Session event %ls (%u) reported failure: HRESULT 0x%08lX\n",
                 eventName, static_cast<unsigned>(type), static_cast<unsigned long>(eventStatus));
             if (type == MESessionTopologySet) DumpFailedTopology(ev);
             hr = eventStatus;
