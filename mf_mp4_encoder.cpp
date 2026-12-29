@@ -85,7 +85,8 @@ static HRESULT CreateVideoAttributes(const EncodeOptions &options, IMFAttributes
     *out = nullptr;
     const bool hevc = options.videoCodec == L"hevc" || options.videoCodec == L"hevc_hw";
     IMFAttributes *a = nullptr;
-    HRESULT hr = MFCreateAttributes(&a, 5);
+    HRESULT hr = MFCreateAttributes(&a, 6);
+    if (SUCCEEDED(hr)) hr = a->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
     if (SUCCEEDED(hr)) hr = a->SetGUID(MF_MT_SUBTYPE, hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264);
     const UINT32 profile = hevc
         ? static_cast<UINT32>(eAVEncH265VProfile_Main_420_8)
@@ -106,7 +107,8 @@ static HRESULT CreateAudioAttributes(const EncodeOptions &options, IMFAttributes
     *out = nullptr;
     if (options.audioCodec != L"aac") return MF_E_TOPO_CODEC_NOT_FOUND;
     IMFAttributes *a = nullptr;
-    HRESULT hr = MFCreateAttributes(&a, 7);
+    HRESULT hr = MFCreateAttributes(&a, 8);
+    if (SUCCEEDED(hr)) hr = a->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
     if (SUCCEEDED(hr)) hr = a->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_AAC);
     if (SUCCEEDED(hr)) hr = a->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
     if (SUCCEEDED(hr)) hr = a->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, 48000);
@@ -319,17 +321,41 @@ static HRESULT EncodeFile(PCWSTR input, PCWSTR output, const EncodeOptions &opti
     IMFTopology *topology = nullptr;
     Session *session = nullptr;
     MFTIME duration = 0;
+    const wchar_t *stage = L"opening input";
     HRESULT hr = CreateMediaSource(input, &source);
-    if (SUCCEEDED(hr)) hr = GetSourceDuration(source, &duration);
+    if (SUCCEEDED(hr)) {
+        stage = L"reading source duration";
+        hr = GetSourceDuration(source, &duration);
+    }
     const bool hevc = IsHevcAlias(options.videoCodec.c_str());
-    if (SUCCEEDED(hr)) hr = CreateTranscodeProfile(options, &profile);
-    if (SUCCEEDED(hr)) hr = MFCreateTranscodeTopology(source, output, profile, &topology);
-    if (SUCCEEDED(hr))
+    if (SUCCEEDED(hr)) {
+        stage = L"creating transcode profile";
+        hr = CreateTranscodeProfile(options, &profile);
+    }
+    if (SUCCEEDED(hr)) {
+        stage = L"building transcode topology";
+        hr = MFCreateTranscodeTopology(source, output, profile, &topology);
+    }
+    if (SUCCEEDED(hr)) {
+        stage = L"selecting video encoder";
         hr = SelectVideoEncoder(topology, options.videoCodec.c_str(),
                                 hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264);
-    if (SUCCEEDED(hr)) hr = Session::Create(&session);
-    if (SUCCEEDED(hr)) hr = session->Start(topology);
-    if (SUCCEEDED(hr)) hr = RunSession(session, duration);
+    }
+    if (SUCCEEDED(hr)) {
+        stage = L"creating media session";
+        hr = Session::Create(&session);
+    }
+    if (SUCCEEDED(hr)) {
+        stage = L"starting topology";
+        hr = session->Start(topology);
+    }
+    if (SUCCEEDED(hr)) {
+        stage = L"encoding";
+        hr = RunSession(session, duration);
+    }
+    if (FAILED(hr))
+        std::fwprintf(stderr, L"Failed while %ls (HRESULT 0x%08lX)\n",
+                      stage, static_cast<unsigned long>(hr));
     if (source) source->Shutdown();
     if (session) session->Release();
     SafeRelease(&topology); SafeRelease(&profile); SafeRelease(&source);
