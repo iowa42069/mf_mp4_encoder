@@ -44,23 +44,15 @@ struct IMFTranscodeProfile : public IUnknown {
 
 template<class T> static void SafeRelease(T **p) { if (p && *p) { (*p)->Release(); *p = nullptr; } }
 
-struct VideoProfile { UINT32 profile, fpsNum, fpsDen, width, height, bitrate; };
-struct AudioProfile { UINT32 rate, channels, bits, bytesPerSec, aacProfile; };
-
-static const VideoProfile kVideoProfiles[] = {
-    { eAVEncH264VProfile_Base, 15, 1, 176, 144, 128000 },
-    { eAVEncH264VProfile_Base, 15, 1, 352, 288, 384000 },
-    { eAVEncH264VProfile_Base, 30, 1, 352, 288, 384000 },
-    { eAVEncH264VProfile_Base, 29970, 1000, 320, 240, 528560 },
-    { eAVEncH264VProfile_Base, 15, 1, 720, 576, 4000000 },
-    { eAVEncH264VProfile_Main, 25, 1, 720, 576, 10000000 },
-    { eAVEncH264VProfile_Main, 30, 1, 352, 288, 10000000 },
-};
-static const AudioProfile kAudioProfiles[] = {
-    { 96000, 2, 16, 24000, 0x29 },
-    { 48000, 2, 16, 24000, 0x29 },
-    { 44100, 2, 16, 16000, 0x29 },
-    { 44100, 2, 16, 12000, 0x29 },
+struct EncodeOptions {
+    std::wstring videoCodec = L"h264";
+    std::wstring audioCodec = L"aac";
+    UINT32 videoBitrate = 5000000;
+    UINT32 audioBitrate = 192000;
+    UINT32 width = 0;
+    UINT32 height = 0;
+    UINT32 fpsNum = 0;
+    UINT32 fpsDen = 1;
 };
 
 static HRESULT CreateMediaSource(PCWSTR path, IMFMediaSource **out) {
@@ -87,56 +79,54 @@ static HRESULT GetSourceDuration(IMFMediaSource *source, MFTIME *duration) {
     return hr;
 }
 
-static HRESULT CreateVideoAttributes(unsigned index, bool hevc, IMFAttributes **out) {
+static HRESULT CreateVideoAttributes(const EncodeOptions &options, IMFAttributes **out) {
     if (!out) return E_POINTER;
     *out = nullptr;
-    if (index >= ARRAYSIZE(kVideoProfiles)) return E_INVALIDARG;
-    const VideoProfile &p = kVideoProfiles[index];
+    const bool hevc = options.videoCodec == L"hevc" || options.videoCodec == L"hevc_hw";
     IMFAttributes *a = nullptr;
     HRESULT hr = MFCreateAttributes(&a, 5);
     if (SUCCEEDED(hr)) hr = a->SetGUID(MF_MT_SUBTYPE, hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264);
-    // MF_MT_VIDEO_PROFILE is an alias of MF_MT_MPEG2_PROFILE.
-    // Use the latter directly for compatibility with MinGW-w64 headers.
     const UINT32 profile = hevc
         ? static_cast<UINT32>(eAVEncH265VProfile_Main_420_8)
-        : p.profile;
+        : static_cast<UINT32>(eAVEncH264VProfile_Main);
     if (SUCCEEDED(hr)) hr = a->SetUINT32(MF_MT_MPEG2_PROFILE, profile);
-    if (SUCCEEDED(hr)) hr = MFSetAttributeSize(a, MF_MT_FRAME_SIZE, p.width, p.height);
-    if (SUCCEEDED(hr)) hr = MFSetAttributeRatio(a, MF_MT_FRAME_RATE, p.fpsNum, p.fpsDen);
-    if (SUCCEEDED(hr)) hr = a->SetUINT32(MF_MT_AVG_BITRATE, p.bitrate);
+    if (SUCCEEDED(hr) && options.width && options.height)
+        hr = MFSetAttributeSize(a, MF_MT_FRAME_SIZE, options.width, options.height);
+    if (SUCCEEDED(hr) && options.fpsNum)
+        hr = MFSetAttributeRatio(a, MF_MT_FRAME_RATE, options.fpsNum, options.fpsDen);
+    if (SUCCEEDED(hr)) hr = a->SetUINT32(MF_MT_AVG_BITRATE, options.videoBitrate);
     if (SUCCEEDED(hr)) { *out = a; a = nullptr; }
     SafeRelease(&a);
     return hr;
 }
 
-static HRESULT CreateAudioAttributes(unsigned index, IMFAttributes **out) {
+static HRESULT CreateAudioAttributes(const EncodeOptions &options, IMFAttributes **out) {
     if (!out) return E_POINTER;
     *out = nullptr;
-    if (index >= ARRAYSIZE(kAudioProfiles)) return E_INVALIDARG;
-    const AudioProfile &p = kAudioProfiles[index];
+    if (options.audioCodec != L"aac") return MF_E_TOPO_CODEC_NOT_FOUND;
     IMFAttributes *a = nullptr;
     HRESULT hr = MFCreateAttributes(&a, 7);
     if (SUCCEEDED(hr)) hr = a->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_AAC);
-    if (SUCCEEDED(hr)) hr = a->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, p.bits);
-    if (SUCCEEDED(hr)) hr = a->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, p.rate);
-    if (SUCCEEDED(hr)) hr = a->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, p.channels);
-    if (SUCCEEDED(hr)) hr = a->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, p.bytesPerSec);
+    if (SUCCEEDED(hr)) hr = a->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
+    if (SUCCEEDED(hr)) hr = a->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, 48000);
+    if (SUCCEEDED(hr)) hr = a->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, 2);
+    if (SUCCEEDED(hr)) hr = a->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, options.audioBitrate / 8);
     if (SUCCEEDED(hr)) hr = a->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, 1);
-    if (SUCCEEDED(hr)) hr = a->SetUINT32(MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, p.aacProfile);
+    if (SUCCEEDED(hr)) hr = a->SetUINT32(MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, 0x29);
     if (SUCCEEDED(hr)) { *out = a; a = nullptr; }
     SafeRelease(&a);
     return hr;
 }
 
-static HRESULT CreateTranscodeProfile(unsigned audioIndex, unsigned videoIndex, bool hevc, IMFTranscodeProfile **out) {
+static HRESULT CreateTranscodeProfile(const EncodeOptions &options, IMFTranscodeProfile **out) {
     if (!out) return E_POINTER;
     *out = nullptr;
     IMFTranscodeProfile *profile = nullptr;
     IMFAttributes *audio = nullptr, *video = nullptr, *container = nullptr;
     HRESULT hr = MFCreateTranscodeProfile(&profile);
-    if (SUCCEEDED(hr)) hr = CreateAudioAttributes(audioIndex, &audio);
+    if (SUCCEEDED(hr)) hr = CreateAudioAttributes(options, &audio);
     if (SUCCEEDED(hr)) hr = profile->SetAudioAttributes(audio);
-    if (SUCCEEDED(hr)) hr = CreateVideoAttributes(videoIndex, hevc, &video);
+    if (SUCCEEDED(hr)) hr = CreateVideoAttributes(options, &video);
     if (SUCCEEDED(hr)) hr = profile->SetVideoAttributes(video);
     if (SUCCEEDED(hr)) hr = MFCreateAttributes(&container, 1);
     if (SUCCEEDED(hr)) hr = container->SetGUID(MF_TRANSCODE_CONTAINERTYPE, MFTranscodeContainerType_MPEG4);
@@ -322,7 +312,7 @@ static HRESULT SelectVideoEncoder(IMFTopology *topology, PCWSTR alias, const GUI
     return hr;
 }
 
-static HRESULT EncodeFile(PCWSTR input, PCWSTR output, unsigned audioIndex, unsigned videoIndex, PCWSTR encoderAlias) {
+static HRESULT EncodeFile(PCWSTR input, PCWSTR output, const EncodeOptions &options) {
     IMFMediaSource *source = nullptr;
     IMFTranscodeProfile *profile = nullptr;
     IMFTopology *topology = nullptr;
@@ -330,11 +320,12 @@ static HRESULT EncodeFile(PCWSTR input, PCWSTR output, unsigned audioIndex, unsi
     MFTIME duration = 0;
     HRESULT hr = CreateMediaSource(input, &source);
     if (SUCCEEDED(hr)) hr = GetSourceDuration(source, &duration);
-    bool hevc = IsHevcAlias(encoderAlias);
-    if (SUCCEEDED(hr)) hr = CreateTranscodeProfile(audioIndex, videoIndex, hevc, &profile);
+    const bool hevc = IsHevcAlias(options.videoCodec.c_str());
+    if (SUCCEEDED(hr)) hr = CreateTranscodeProfile(options, &profile);
     if (SUCCEEDED(hr)) hr = MFCreateTranscodeTopology(source, output, profile, &topology);
-    if (SUCCEEDED(hr) && encoderAlias && *encoderAlias)
-        hr = SelectVideoEncoder(topology, encoderAlias, hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264);
+    if (SUCCEEDED(hr))
+        hr = SelectVideoEncoder(topology, options.videoCodec.c_str(),
+                                hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264);
     if (SUCCEEDED(hr)) hr = Session::Create(&session);
     if (SUCCEEDED(hr)) hr = session->Start(topology);
     if (SUCCEEDED(hr)) hr = RunSession(session, duration);
@@ -375,29 +366,56 @@ static HRESULT ListEncoders() {
     return S_OK;
 }
 
+static bool ParseBitrate(PCWSTR text, UINT32 *value) {
+    if (!text || !*text || !value) return false;
+    wchar_t *end = nullptr;
+    unsigned long long number = _wcstoui64(text, &end, 10);
+    if (end == text || number == 0) return false;
+    if (*end == L'k' || *end == L'K') { number *= 1000; ++end; }
+    else if (*end == L'm' || *end == L'M') { number *= 1000000; ++end; }
+    if (*end != L'\\0' || number > 0xFFFFFFFFull) return false;
+    *value = static_cast<UINT32>(number);
+    return true;
+}
+
+static bool ParseResolution(PCWSTR text, UINT32 *width, UINT32 *height) {
+    if (!text || !width || !height) return false;
+    wchar_t *end = nullptr;
+    unsigned long w = wcstoul(text, &end, 10);
+    if (end == text || (*end != L'x' && *end != L'X')) return false;
+    PCWSTR htext = end + 1;
+    unsigned long h = wcstoul(htext, &end, 10);
+    if (*end != L'\\0' || !w || !h || w > 16384 || h > 16384) return false;
+    *width = static_cast<UINT32>(w);
+    *height = static_cast<UINT32>(h);
+    return true;
+}
+
+static bool ParseFrameRate(PCWSTR text, UINT32 *num, UINT32 *den) {
+    if (!text || !num || !den) return false;
+    wchar_t *end = nullptr;
+    double fps = wcstod(text, &end);
+    if (end == text || *end != L'\\0' || fps <= 0.0 || fps > 240.0) return false;
+    *num = static_cast<UINT32>(fps * 1000.0 + 0.5);
+    *den = 1000;
+    return *num != 0;
+}
+
 static void Usage() {
     std::fwprintf(stderr,
-        L"MF MP4 Encoder (Media Foundation)\n\n"
-        L"Usage: mfmp4.exe input-file output.mp4 [audio-profile] [video-profile] [h264|h264_hw|hevc|hevc_hw]\n"
-        L"       mfmp4.exe -encoders\n\n"
-        L"Encoder selection (optional; default is automatic):\n"
-        L"  h264     H.264 software encoder\n"
-        L"  h264_hw  H.264 hardware encoder\n"
-        L"  hevc     HEVC software encoder (Main profile)\n"
-        L"  hevc_hw  HEVC hardware encoder (Main profile)\n\n"
-        L"Audio profiles (default 1):\n"
-        L"  0  96 kHz stereo AAC, 192 kb/s\n"
-        L"  1  48 kHz stereo AAC, 192 kb/s\n"
-        L"  2  44.1 kHz stereo AAC, 128 kb/s\n"
-        L"  3  44.1 kHz stereo AAC,  96 kb/s\n\n"
-        L"Video profiles (default 5):\n"
-        L"  0  H.264 Baseline, 176x144, 15 fps, 128 kb/s\n"
-        L"  1  H.264 Baseline, 352x288, 15 fps, 384 kb/s\n"
-        L"  2  H.264 Baseline, 352x288, 30 fps, 384 kb/s\n"
-        L"  3  H.264 Baseline, 320x240, 29.97 fps, 529 kb/s\n"
-        L"  4  H.264 Baseline, 720x576, 15 fps, 4 Mb/s\n"
-        L"  5  H.264 Main, 720x576, 25 fps, 10 Mb/s\n"
-        L"  6  H.264 Main, 352x288, 30 fps, 10 Mb/s\n");
+        L"MF MP4 Encoder (Media Foundation)\\n\\n"
+        L"Usage: mfmp4.exe input-file output.mp4 [options]\\n"
+        L"       mfmp4.exe -encoders\\n\\n"
+        L"Options:\\n"
+        L"  -c:v CODEC   Video encoder (h264, h264_hw, hevc, hevc_hw)\\n"
+        L"  -c:a CODEC   Audio encoder (aac)\\n"
+        L"  -b:v RATE    Video bitrate (e.g. 5M, 2500k)\\n"
+        L"  -b:a RATE    Audio bitrate (e.g. 192k, 128k)\\n"
+        L"  -s WxH       Output resolution (e.g. 1920x1080)\\n"
+        L"  -r FPS       Output frame rate (e.g. 30, 29.97)\\n"
+        L"  -h, --help   Show this help\\n\\n"
+        L"Defaults: -c:v h264 -c:a aac -b:v 5M -b:a 192k\\n"
+        L"If -s or -r is omitted, the source value is retained where supported.\\n");
 }
 
 int wmain(int argc, wchar_t **argv) {
@@ -412,33 +430,78 @@ int wmain(int argc, wchar_t **argv) {
         }
         if (comInitialized) CoUninitialize();
         if (FAILED(listHr)) {
-            std::fwprintf(stderr, L"\nEncoder enumeration failed: HRESULT 0x%08lX\n",
+            std::fwprintf(stderr, L"\\nEncoder enumeration failed: HRESULT 0x%08lX\\n",
                           static_cast<unsigned long>(listHr));
             return 1;
         }
         return 0;
     }
 
-    if (argc < 3 || argc > 6) { Usage(); return 2; }
-    unsigned audio = 1, video = 5;
-    if (argc >= 4) audio = static_cast<unsigned>(wcstoul(argv[3], nullptr, 10));
-    if (argc >= 5) video = static_cast<unsigned>(wcstoul(argv[4], nullptr, 10));
-    if (audio >= ARRAYSIZE(kAudioProfiles) || video >= ARRAYSIZE(kVideoProfiles)) { Usage(); return 2; }
+    if (argc == 2 && (_wcsicmp(argv[1], L"-h") == 0 || _wcsicmp(argv[1], L"--help") == 0)) {
+        Usage();
+        return 0;
+    }
+    if (argc < 3) { Usage(); return 2; }
+
+    EncodeOptions options;
+    for (int i = 3; i < argc; ++i) {
+        if (i + 1 >= argc) { Usage(); return 2; }
+        PCWSTR key = argv[i++];
+        PCWSTR value = argv[i];
+        if (_wcsicmp(key, L"-c:v") == 0) {
+            options.videoCodec = value;
+            if (options.videoCodec != L"h264" && options.videoCodec != L"h264_hw" &&
+                options.videoCodec != L"hevc" && options.videoCodec != L"hevc_hw") {
+                std::fwprintf(stderr, L"Unsupported video encoder alias: %ls\\n", value);
+                return 2;
+            }
+        } else if (_wcsicmp(key, L"-c:a") == 0) {
+            options.audioCodec = value;
+            if (options.audioCodec != L"aac") {
+                std::fwprintf(stderr, L"Unsupported audio encoder alias: %ls (currently supported: aac)\\n", value);
+                return 2;
+            }
+        } else if (_wcsicmp(key, L"-b:v") == 0) {
+            if (!ParseBitrate(value, &options.videoBitrate)) {
+                std::fwprintf(stderr, L"Invalid video bitrate: %ls\\n", value);
+                return 2;
+            }
+        } else if (_wcsicmp(key, L"-b:a") == 0) {
+            if (!ParseBitrate(value, &options.audioBitrate)) {
+                std::fwprintf(stderr, L"Invalid audio bitrate: %ls\\n", value);
+                return 2;
+            }
+        } else if (_wcsicmp(key, L"-s") == 0) {
+            if (!ParseResolution(value, &options.width, &options.height)) {
+                std::fwprintf(stderr, L"Invalid resolution: %ls\\n", value);
+                return 2;
+            }
+        } else if (_wcsicmp(key, L"-r") == 0) {
+            if (!ParseFrameRate(value, &options.fpsNum, &options.fpsDen)) {
+                std::fwprintf(stderr, L"Invalid frame rate: %ls\\n", value);
+                return 2;
+            }
+        } else {
+            std::fwprintf(stderr, L"Unknown option: %ls\\n", key);
+            Usage();
+            return 2;
+        }
+    }
 
     HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     bool comInitialized = SUCCEEDED(hr);
     if (hr == RPC_E_CHANGED_MODE) hr = S_OK;
     if (SUCCEEDED(hr)) hr = MFStartup(MF_VERSION);
     if (SUCCEEDED(hr)) {
-        std::wprintf(L"Input : %ls\nOutput: %ls\n", argv[1], argv[2]);
-        hr = EncodeFile(argv[1], argv[2], audio, video, argc >= 6 ? argv[5] : nullptr);
+        std::wprintf(L"Input : %ls\\nOutput: %ls\\n", argv[1], argv[2]);
+        hr = EncodeFile(argv[1], argv[2], options);
         MFShutdown();
     }
     if (comInitialized) CoUninitialize();
     if (FAILED(hr)) {
-        std::fwprintf(stderr, L"\nEncoding failed: HRESULT 0x%08lX\n", static_cast<unsigned long>(hr));
+        std::fwprintf(stderr, L"\\nEncoding failed: HRESULT 0x%08lX\\n", static_cast<unsigned long>(hr));
         return 1;
     }
-    std::wprintf(L"\nEncoding completed successfully.\n");
+    std::wprintf(L"\\nEncoding completed successfully.\\n");
     return 0;
 }
