@@ -133,6 +133,9 @@ static HRESULT CreateTranscodeProfile(const EncodeOptions &options, IMFTranscode
     if (SUCCEEDED(hr)) hr = profile->SetVideoAttributes(video);
     if (SUCCEEDED(hr)) hr = MFCreateAttributes(&container, 1);
     if (SUCCEEDED(hr)) hr = container->SetGUID(MF_TRANSCODE_CONTAINERTYPE, MFTranscodeContainerType_MPEG4);
+    // Fill unspecified stream attributes (frame size, frame rate, pixel aspect ratio, etc.)
+    // from the input. Explicit -s and -r values above remain in effect.
+    if (SUCCEEDED(hr)) hr = container->SetUINT32(MF_TRANSCODE_ADJUST_PROFILE, 1);
     if (SUCCEEDED(hr)) hr = profile->SetContainerAttributes(container);
     if (SUCCEEDED(hr)) { *out = profile; profile = nullptr; }
     SafeRelease(&container); SafeRelease(&video); SafeRelease(&audio); SafeRelease(&profile);
