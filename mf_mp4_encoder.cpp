@@ -80,24 +80,114 @@ static HRESULT GetSourceDuration(IMFMediaSource *source, MFTIME *duration) {
     return hr;
 }
 
-static HRESULT CreateVideoAttributes(const EncodeOptions &options, IMFAttributes **out) {
+static HRESULT GetSourceVideoFormat(IMFMediaSource *source,
+                                      UINT32 *width, UINT32 *height,
+                                      UINT32 *fpsNum, UINT32 *fpsDen,
+                                      UINT32 *parNum, UINT32 *parDen,
+                                      UINT32 *interlaceMode) {
+    if (!source || !width || !height || !fpsNum || !fpsDen ||
+        !parNum || !parDen || !interlaceMode) return E_POINTER;
+
+    *width = *height = *fpsNum = 0;
+    *fpsDen = *parNum = *parDen = 1;
+    *interlaceMode = MFVideoInterlace_Progressive;
+
+    IMFPresentationDescriptor *pd = nullptr;
+    HRESULT hr = source->CreatePresentationDescriptor(&pd);
+    DWORD streamCount = 0;
+    if (SUCCEEDED(hr)) hr = pd->GetStreamDescriptorCount(&streamCount);
+
+    HRESULT result = FAILED(hr) ? hr : MF_E_INVALIDMEDIATYPE;
+    for (DWORD i = 0; SUCCEEDED(hr) && i < streamCount; ++i) {
+        BOOL selected = FALSE;
+        IMFStreamDescriptor *sd = nullptr;
+        IMFMediaTypeHandler *handler = nullptr;
+        IMFMediaType *type = nullptr;
+        GUID major = GUID_NULL;
+
+        HRESULT streamHr = pd->GetStreamDescriptorByIndex(i, &selected, &sd);
+        if (SUCCEEDED(streamHr) && selected)
+            streamHr = sd->GetMediaTypeHandler(&handler);
+        if (SUCCEEDED(streamHr) && selected)
+            streamHr = handler->GetMajorType(&major);
+
+        if (SUCCEEDED(streamHr) && selected && major == MFMediaType_Video) {
+            streamHr = handler->GetCurrentMediaType(&type);
+            if (SUCCEEDED(streamHr))
+                streamHr = MFGetAttributeSize(type, MF_MT_FRAME_SIZE, width, height);
+            if (SUCCEEDED(streamHr))
+                streamHr = MFGetAttributeRatio(type, MF_MT_FRAME_RATE, fpsNum, fpsDen);
+
+            if (SUCCEEDED(streamHr)) {
+                // Pixel aspect ratio is optional; use square pixels when absent.
+                if (FAILED(MFGetAttributeRatio(type, MF_MT_PIXEL_ASPECT_RATIO,
+                                               parNum, parDen))) {
+                    *parNum = 1;
+                    *parDen = 1;
+                }
+                // Interlace mode is optional for some sources.
+                if (FAILED(type->GetUINT32(MF_MT_INTERLACE_MODE, interlaceMode)))
+                    *interlaceMode = MFVideoInterlace_Progressive;
+                result = S_OK;
+            } else {
+                result = streamHr;
+            }
+        }
+
+        SafeRelease(&type);
+        SafeRelease(&handler);
+        SafeRelease(&sd);
+        if (SUCCEEDED(result)) break;
+    }
+
+    SafeRelease(&pd);
+    return result;
+}
+
+static HRESULT CreateVideoAttributes(const EncodeOptions &options,
+                                     IMFMediaSource *source,
+                                     IMFAttributes **out) {
     if (!out) return E_POINTER;
     *out = nullptr;
+
+    UINT32 sourceWidth = 0, sourceHeight = 0;
+    UINT32 sourceFpsNum = 0, sourceFpsDen = 1;
+    UINT32 parNum = 1, parDen = 1;
+    UINT32 interlaceMode = MFVideoInterlace_Progressive;
+    HRESULT hr = GetSourceVideoFormat(
+        source, &sourceWidth, &sourceHeight,
+        &sourceFpsNum, &sourceFpsDen, &parNum, &parDen, &interlaceMode);
+    if (FAILED(hr)) return hr;
+
+    const UINT32 outputWidth = options.width ? options.width : sourceWidth;
+    const UINT32 outputHeight = options.height ? options.height : sourceHeight;
+    const UINT32 outputFpsNum = options.fpsNum ? options.fpsNum : sourceFpsNum;
+    const UINT32 outputFpsDen = options.fpsNum ? options.fpsDen : sourceFpsDen;
+
     const bool hevc = options.videoCodec == L"hevc" || options.videoCodec == L"hevc_hw";
     IMFAttributes *a = nullptr;
-    HRESULT hr = MFCreateAttributes(&a, 6);
+    hr = MFCreateAttributes(&a, 10);
     if (SUCCEEDED(hr)) hr = a->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
     if (SUCCEEDED(hr)) hr = a->SetGUID(MF_MT_SUBTYPE, hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264);
+
     const UINT32 profile = hevc
         ? static_cast<UINT32>(eAVEncH265VProfile_Main_420_8)
         : static_cast<UINT32>(eAVEncH264VProfile_Main);
     if (SUCCEEDED(hr)) hr = a->SetUINT32(MF_MT_MPEG2_PROFILE, profile);
-    if (SUCCEEDED(hr) && options.width && options.height)
-        hr = MFSetAttributeSize(a, MF_MT_FRAME_SIZE, options.width, options.height);
-    if (SUCCEEDED(hr) && options.fpsNum)
-        hr = MFSetAttributeRatio(a, MF_MT_FRAME_RATE, options.fpsNum, options.fpsDen);
+    if (SUCCEEDED(hr)) hr = MFSetAttributeSize(a, MF_MT_FRAME_SIZE, outputWidth, outputHeight);
+    if (SUCCEEDED(hr)) hr = MFSetAttributeRatio(a, MF_MT_FRAME_RATE, outputFpsNum, outputFpsDen);
+    if (SUCCEEDED(hr)) hr = MFSetAttributeRatio(a, MF_MT_PIXEL_ASPECT_RATIO, parNum, parDen);
+    if (SUCCEEDED(hr)) hr = a->SetUINT32(MF_MT_INTERLACE_MODE, interlaceMode);
     if (SUCCEEDED(hr)) hr = a->SetUINT32(MF_MT_AVG_BITRATE, options.videoBitrate);
-    if (SUCCEEDED(hr)) { *out = a; a = nullptr; }
+
+    if (SUCCEEDED(hr)) {
+        std::fwprintf(stderr,
+            L"Selected video output type: %ux%u, %u/%u fps, PAR %u:%u, interlace mode %u.\\n",
+            outputWidth, outputHeight, outputFpsNum, outputFpsDen,
+            parNum, parDen, interlaceMode);
+        *out = a;
+        a = nullptr;
+    }
     SafeRelease(&a);
     return hr;
 }
@@ -236,7 +326,7 @@ static HRESULT CreateTranscodeProfile(const EncodeOptions &options, IMFMediaSour
     HRESULT hr = MFCreateTranscodeProfile(&profile);
     if (SUCCEEDED(hr)) hr = CreateAudioAttributes(options, source, &audio);
     if (SUCCEEDED(hr)) hr = profile->SetAudioAttributes(audio);
-    if (SUCCEEDED(hr)) hr = CreateVideoAttributes(options, &video);
+    if (SUCCEEDED(hr)) hr = CreateVideoAttributes(options, source, &video);
     if (SUCCEEDED(hr)) hr = profile->SetVideoAttributes(video);
     if (SUCCEEDED(hr)) hr = MFCreateAttributes(&container, 1);
     if (SUCCEEDED(hr)) hr = container->SetGUID(MF_TRANSCODE_CONTAINERTYPE, MFTranscodeContainerType_MPEG4);
