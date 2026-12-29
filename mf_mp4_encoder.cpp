@@ -87,15 +87,16 @@ static HRESULT GetSourceDuration(IMFMediaSource *source, MFTIME *duration) {
     return hr;
 }
 
-static HRESULT CreateVideoAttributes(unsigned index, IMFAttributes **out) {
+static HRESULT CreateVideoAttributes(unsigned index, bool hevc, IMFAttributes **out) {
     if (!out) return E_POINTER;
     *out = nullptr;
     if (index >= ARRAYSIZE(kVideoProfiles)) return E_INVALIDARG;
     const VideoProfile &p = kVideoProfiles[index];
     IMFAttributes *a = nullptr;
     HRESULT hr = MFCreateAttributes(&a, 5);
-    if (SUCCEEDED(hr)) hr = a->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_H264);
-    if (SUCCEEDED(hr)) hr = a->SetUINT32(MF_MT_MPEG2_PROFILE, p.profile);
+    if (SUCCEEDED(hr)) hr = a->SetGUID(MF_MT_SUBTYPE, hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264);
+    if (SUCCEEDED(hr)) hr = a->SetUINT32(hevc ? MF_MT_VIDEO_PROFILE : MF_MT_MPEG2_PROFILE,
+        hevc ? eAVEncH265VProfile_Main_420_8 : p.profile);
     if (SUCCEEDED(hr)) hr = MFSetAttributeSize(a, MF_MT_FRAME_SIZE, p.width, p.height);
     if (SUCCEEDED(hr)) hr = MFSetAttributeRatio(a, MF_MT_FRAME_RATE, p.fpsNum, p.fpsDen);
     if (SUCCEEDED(hr)) hr = a->SetUINT32(MF_MT_AVG_BITRATE, p.bitrate);
@@ -123,7 +124,7 @@ static HRESULT CreateAudioAttributes(unsigned index, IMFAttributes **out) {
     return hr;
 }
 
-static HRESULT CreateTranscodeProfile(unsigned audioIndex, unsigned videoIndex, IMFTranscodeProfile **out) {
+static HRESULT CreateTranscodeProfile(unsigned audioIndex, unsigned videoIndex, bool hevc, IMFTranscodeProfile **out) {
     if (!out) return E_POINTER;
     *out = nullptr;
     IMFTranscodeProfile *profile = nullptr;
@@ -131,7 +132,7 @@ static HRESULT CreateTranscodeProfile(unsigned audioIndex, unsigned videoIndex, 
     HRESULT hr = MFCreateTranscodeProfile(&profile);
     if (SUCCEEDED(hr)) hr = CreateAudioAttributes(audioIndex, &audio);
     if (SUCCEEDED(hr)) hr = profile->SetAudioAttributes(audio);
-    if (SUCCEEDED(hr)) hr = CreateVideoAttributes(videoIndex, &video);
+    if (SUCCEEDED(hr)) hr = CreateVideoAttributes(videoIndex, hevc, &video);
     if (SUCCEEDED(hr)) hr = profile->SetVideoAttributes(video);
     if (SUCCEEDED(hr)) hr = MFCreateAttributes(&container, 1);
     if (SUCCEEDED(hr)) hr = container->SetGUID(MF_TRANSCODE_CONTAINERTYPE, MFTranscodeContainerType_MPEG4);
@@ -249,26 +250,33 @@ static HRESULT RunSession(Session *session, MFTIME duration) {
 }
 
 
-static HRESULT EnumerateH264Encoders(bool hardware, IMFActivate ***out, UINT32 *count) {
+static bool IsHevcAlias(PCWSTR alias) {
+    return alias && (_wcsicmp(alias, L"hevc") == 0 || _wcsicmp(alias, L"hevc_hw") == 0);
+}
+
+static HRESULT EnumerateVideoEncoders(const GUID &subtype, bool hardware,
+                                      IMFActivate ***out, UINT32 *count) {
     if (!out || !count) return E_POINTER;
     *out = nullptr;
     *count = 0;
-    MFT_REGISTER_TYPE_INFO outputType = { MFMediaType_Video, MFVideoFormat_H264 };
+    MFT_REGISTER_TYPE_INFO outputType = { MFMediaType_Video, subtype };
     DWORD flags = hardware
         ? MFT_ENUM_FLAG_HARDWARE
         : (MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_ASYNCMFT | MFT_ENUM_FLAG_LOCALMFT);
     return MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, flags, nullptr, &outputType, out, count);
 }
 
-static HRESULT SelectH264Encoder(IMFTopology *topology, PCWSTR alias) {
+static HRESULT SelectVideoEncoder(IMFTopology *topology, PCWSTR alias, const GUID &subtype) {
     if (!topology || !alias) return E_POINTER;
     bool hardware = false;
-    if (_wcsicmp(alias, L"h264_hw") == 0) hardware = true;
-    else if (_wcsicmp(alias, L"h264") != 0) return E_INVALIDARG;
+    if (_wcsicmp(alias, L"h264_hw") == 0 || _wcsicmp(alias, L"hevc_hw") == 0)
+        hardware = true;
+    else if (_wcsicmp(alias, L"h264") != 0 && _wcsicmp(alias, L"hevc") != 0)
+        return E_INVALIDARG;
 
     IMFActivate **activations = nullptr;
     UINT32 count = 0;
-    HRESULT hr = EnumerateH264Encoders(hardware, &activations, &count);
+    HRESULT hr = EnumerateVideoEncoders(subtype, hardware, &activations, &count);
     if (FAILED(hr)) return hr;
     if (count == 0) {
         CoTaskMemFree(activations);
@@ -287,10 +295,10 @@ static HRESULT SelectH264Encoder(IMFTopology *topology, PCWSTR alias) {
             IMFMediaType *outputType = nullptr;
             HRESULT typeHr = node->GetOutputPrefType(0, &outputType);
             if (SUCCEEDED(typeHr)) {
-                GUID major = GUID_NULL, subtype = GUID_NULL;
+                GUID major = GUID_NULL, nodeSubtype = GUID_NULL;
                 typeHr = outputType->GetGUID(MF_MT_MAJOR_TYPE, &major);
-                if (SUCCEEDED(typeHr)) typeHr = outputType->GetGUID(MF_MT_SUBTYPE, &subtype);
-                if (SUCCEEDED(typeHr) && major == MFMediaType_Video && subtype == MFVideoFormat_H264) {
+                if (SUCCEEDED(typeHr)) typeHr = outputType->GetGUID(MF_MT_SUBTYPE, &nodeSubtype);
+                if (SUCCEEDED(typeHr) && major == MFMediaType_Video && nodeSubtype == subtype) {
                     videoEncoderNode = node;
                     videoEncoderNode->AddRef();
                 }
@@ -318,9 +326,11 @@ static HRESULT EncodeFile(PCWSTR input, PCWSTR output, unsigned audioIndex, unsi
     MFTIME duration = 0;
     HRESULT hr = CreateMediaSource(input, &source);
     if (SUCCEEDED(hr)) hr = GetSourceDuration(source, &duration);
-    if (SUCCEEDED(hr)) hr = CreateTranscodeProfile(audioIndex, videoIndex, &profile);
+    bool hevc = IsHevcAlias(encoderAlias);
+    if (SUCCEEDED(hr)) hr = CreateTranscodeProfile(audioIndex, videoIndex, hevc, &profile);
     if (SUCCEEDED(hr)) hr = MFCreateTranscodeTopology(source, output, profile, &topology);
-    if (SUCCEEDED(hr) && encoderAlias && *encoderAlias) hr = SelectH264Encoder(topology, encoderAlias);
+    if (SUCCEEDED(hr) && encoderAlias && *encoderAlias)
+        hr = SelectVideoEncoder(topology, encoderAlias, hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264);
     if (SUCCEEDED(hr)) hr = Session::Create(&session);
     if (SUCCEEDED(hr)) hr = session->Start(topology);
     if (SUCCEEDED(hr)) hr = RunSession(session, duration);
@@ -361,15 +371,17 @@ static HRESULT ListEncoderGroup(DWORD flags, const wchar_t *label) {
 }
 
 static HRESULT ListEncoders() {
-    const struct { bool hardware; const wchar_t *alias; const wchar_t *description; } groups[] = {
-        { false, L"h264", L"software" },
-        { true,  L"h264_hw", L"hardware" }
+    const struct { const GUID *subtype; bool hardware; const wchar_t *alias; const wchar_t *description; } groups[] = {
+        { &MFVideoFormat_H264, false, L"h264", L"H.264 software" },
+        { &MFVideoFormat_H264, true,  L"h264_hw", L"H.264 hardware" },
+        { &MFVideoFormat_HEVC, false, L"hevc", L"HEVC software" },
+        { &MFVideoFormat_HEVC, true,  L"hevc_hw", L"HEVC hardware" }
     };
-    std::wprintf(L"Selectable H.264 encoders (pass an alias as the final argument):\n");
+    std::wprintf(L"Selectable Media Foundation video encoder aliases (pass one as the final argument):\n");
     for (const auto &group : groups) {
         IMFActivate **activations = nullptr;
         UINT32 count = 0;
-        HRESULT hr = EnumerateH264Encoders(group.hardware, &activations, &count);
+        HRESULT hr = EnumerateVideoEncoders(*group.subtype, group.hardware, &activations, &count);
         if (FAILED(hr)) return hr;
         std::wprintf(L"\n%ls (%ls): %u found\n", group.alias, group.description, count);
         for (UINT32 i = 0; i < count; ++i) {
@@ -391,11 +403,13 @@ static HRESULT ListEncoders() {
 static void Usage() {
     std::fwprintf(stderr,
         L"MF MP4 Encoder (Media Foundation)\n\n"
-        L"Usage: mfmp4.exe input-file output.mp4 [audio-profile] [video-profile] [h264|h264_hw]\n"
+        L"Usage: mfmp4.exe input-file output.mp4 [audio-profile] [video-profile] [h264|h264_hw|hevc|hevc_hw]\n"
         L"       mfmp4.exe -encoders\n\n"
         L"Encoder selection (optional; default is automatic):\n"
         L"  h264     H.264 software encoder\n"
-        L"  h264_hw  H.264 hardware encoder\n\n"
+        L"  h264_hw  H.264 hardware encoder\n"
+        L"  hevc     HEVC software encoder (Main profile)\n"
+        L"  hevc_hw  HEVC hardware encoder (Main profile)\n\n"
         L"Audio profiles (default 1):\n"
         L"  0  96 kHz stereo AAC, 192 kb/s\n"
         L"  1  48 kHz stereo AAC, 192 kb/s\n"
