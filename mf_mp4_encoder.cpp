@@ -182,7 +182,7 @@ public:
         if (SUCCEEDED(hr)) hr = ev->GetStatus(&eventStatus);
         if (SUCCEEDED(hr) && FAILED(eventStatus)) {
             std::fwprintf(stderr,
-                L"Media Session event %u reported failure: HRESULT 0x%08lX\\n",
+                L"Media Session event %u reported failure: HRESULT 0x%08lX\n",
                 static_cast<unsigned>(type), static_cast<unsigned long>(eventStatus));
             hr = eventStatus;
         }
@@ -256,6 +256,18 @@ static HRESULT RunSession(Session *session, MFTIME duration) {
 
 
 
+static HRESULT EnumerateVideoEncoders(const GUID &subtype, bool hardware,
+                                      IMFActivate ***out, UINT32 *count) {
+    if (!out || !count) return E_POINTER;
+    *out = nullptr;
+    *count = 0;
+    MFT_REGISTER_TYPE_INFO outputType = { MFMediaType_Video, subtype };
+    DWORD flags = hardware
+        ? MFT_ENUM_FLAG_HARDWARE
+        : (MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_ASYNCMFT | MFT_ENUM_FLAG_LOCALMFT);
+    return MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, flags, nullptr, &outputType, out, count);
+}
+
 static HRESULT EncodeFile(PCWSTR input, PCWSTR output, const EncodeOptions &options) {
     IMFMediaSource *source = nullptr;
     IMFTranscodeProfile *profile = nullptr;
@@ -268,7 +280,6 @@ static HRESULT EncodeFile(PCWSTR input, PCWSTR output, const EncodeOptions &opti
         stage = L"reading source duration";
         hr = GetSourceDuration(source, &duration);
     }
-    const bool hevc = IsHevcAlias(options.videoCodec.c_str());
     if (SUCCEEDED(hr)) {
         stage = L"creating transcode profile";
         hr = CreateTranscodeProfile(options, &profile);
@@ -287,7 +298,7 @@ static HRESULT EncodeFile(PCWSTR input, PCWSTR output, const EncodeOptions &opti
         // separately constructed topology; do not mutate this resolved branch.
         hr = MF_E_TOPO_CODEC_NOT_FOUND;
         std::fwprintf(stderr,
-            L"Explicit hardware encoder selection is not implemented yet; refusing to substitute an encoder silently.\\n");
+            L"Explicit hardware encoder selection is not implemented yet; refusing to substitute an encoder silently.\n");
     }
     // For software aliases, let MFCreateTranscodeTopology choose the matching
     // registered encoder from the requested output subtype in the profile.
