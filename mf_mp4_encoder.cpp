@@ -10,6 +10,7 @@
 #include <codecapi.h>
 #include <cstdio>
 #include <cwchar>
+#include <string>
 #include <cstdlib>
 #include <new>
 #include <cstdint>
@@ -343,7 +344,7 @@ static HRESULT ListEncoders() {
         { &MFVideoFormat_HEVC, false, L"hevc", L"HEVC software" },
         { &MFVideoFormat_HEVC, true,  L"hevc_hw", L"HEVC hardware" }
     };
-    std::wprintf(L"Selectable Media Foundation video encoder aliases (pass one as the final argument):\n");
+    std::wprintf(L"Available Media Foundation video encoder aliases:\n");
     for (const auto &group : groups) {
         IMFActivate **activations = nullptr;
         UINT32 count = 0;
@@ -369,11 +370,11 @@ static HRESULT ListEncoders() {
 static bool ParseBitrate(PCWSTR text, UINT32 *value) {
     if (!text || !*text || !value) return false;
     wchar_t *end = nullptr;
-    unsigned long long number = _wcstoui64(text, &end, 10);
+    unsigned long long number = wcstoull(text, &end, 10);
     if (end == text || number == 0) return false;
     if (*end == L'k' || *end == L'K') { number *= 1000; ++end; }
     else if (*end == L'm' || *end == L'M') { number *= 1000000; ++end; }
-    if (*end != L'\\0' || number > 0xFFFFFFFFull) return false;
+    if (*end != L'\0' || number > 0xFFFFFFFFull) return false;
     *value = static_cast<UINT32>(number);
     return true;
 }
@@ -385,7 +386,7 @@ static bool ParseResolution(PCWSTR text, UINT32 *width, UINT32 *height) {
     if (end == text || (*end != L'x' && *end != L'X')) return false;
     PCWSTR htext = end + 1;
     unsigned long h = wcstoul(htext, &end, 10);
-    if (*end != L'\\0' || !w || !h || w > 16384 || h > 16384) return false;
+    if (*end != L'\0' || !w || !h || w > 16384 || h > 16384) return false;
     *width = static_cast<UINT32>(w);
     *height = static_cast<UINT32>(h);
     return true;
@@ -395,7 +396,7 @@ static bool ParseFrameRate(PCWSTR text, UINT32 *num, UINT32 *den) {
     if (!text || !num || !den) return false;
     wchar_t *end = nullptr;
     double fps = wcstod(text, &end);
-    if (end == text || *end != L'\\0' || fps <= 0.0 || fps > 240.0) return false;
+    if (end == text || *end != L'\0' || fps <= 0.0 || fps > 240.0) return false;
     *num = static_cast<UINT32>(fps * 1000.0 + 0.5);
     *den = 1000;
     return *num != 0;
@@ -403,19 +404,19 @@ static bool ParseFrameRate(PCWSTR text, UINT32 *num, UINT32 *den) {
 
 static void Usage() {
     std::fwprintf(stderr,
-        L"MF MP4 Encoder (Media Foundation)\\n\\n"
-        L"Usage: mfmp4.exe input-file output.mp4 [options]\\n"
-        L"       mfmp4.exe -encoders\\n\\n"
-        L"Options:\\n"
-        L"  -c:v CODEC   Video encoder (h264, h264_hw, hevc, hevc_hw)\\n"
-        L"  -c:a CODEC   Audio encoder (aac)\\n"
-        L"  -b:v RATE    Video bitrate (e.g. 5M, 2500k)\\n"
-        L"  -b:a RATE    Audio bitrate (e.g. 192k, 128k)\\n"
-        L"  -s WxH       Output resolution (e.g. 1920x1080)\\n"
-        L"  -r FPS       Output frame rate (e.g. 30, 29.97)\\n"
-        L"  -h, --help   Show this help\\n\\n"
-        L"Defaults: -c:v h264 -c:a aac -b:v 5M -b:a 192k\\n"
-        L"If -s or -r is omitted, the source value is retained where supported.\\n");
+        L"MF MP4 Encoder (Media Foundation)\n\n"
+        L"Usage: mfmp4.exe input-file output.mp4 [options]\n"
+        L"       mfmp4.exe -encoders\n\n"
+        L"Options:\n"
+        L"  -c:v CODEC   Video encoder (h264, h264_hw, hevc, hevc_hw)\n"
+        L"  -c:a CODEC   Audio encoder (aac)\n"
+        L"  -b:v RATE    Video bitrate (e.g. 5M, 2500k)\n"
+        L"  -b:a RATE    Audio bitrate (e.g. 192k, 128k)\n"
+        L"  -s WxH       Output resolution (e.g. 1920x1080)\n"
+        L"  -r FPS       Output frame rate (e.g. 30, 29.97)\n"
+        L"  -h, --help   Show this help\n\n"
+        L"Defaults: -c:v h264 -c:a aac -b:v 5M -b:a 192k\n"
+        L"If -s or -r is omitted, the source value is retained where supported.\n");
 }
 
 int wmain(int argc, wchar_t **argv) {
@@ -430,7 +431,7 @@ int wmain(int argc, wchar_t **argv) {
         }
         if (comInitialized) CoUninitialize();
         if (FAILED(listHr)) {
-            std::fwprintf(stderr, L"\\nEncoder enumeration failed: HRESULT 0x%08lX\\n",
+            std::fwprintf(stderr, L"\nEncoder enumeration failed: HRESULT 0x%08lX\n",
                           static_cast<unsigned long>(listHr));
             return 1;
         }
@@ -452,37 +453,37 @@ int wmain(int argc, wchar_t **argv) {
             options.videoCodec = value;
             if (options.videoCodec != L"h264" && options.videoCodec != L"h264_hw" &&
                 options.videoCodec != L"hevc" && options.videoCodec != L"hevc_hw") {
-                std::fwprintf(stderr, L"Unsupported video encoder alias: %ls\\n", value);
+                std::fwprintf(stderr, L"Unsupported video encoder alias: %ls\n", value);
                 return 2;
             }
         } else if (_wcsicmp(key, L"-c:a") == 0) {
             options.audioCodec = value;
             if (options.audioCodec != L"aac") {
-                std::fwprintf(stderr, L"Unsupported audio encoder alias: %ls (currently supported: aac)\\n", value);
+                std::fwprintf(stderr, L"Unsupported audio encoder alias: %ls (currently supported: aac)\n", value);
                 return 2;
             }
         } else if (_wcsicmp(key, L"-b:v") == 0) {
             if (!ParseBitrate(value, &options.videoBitrate)) {
-                std::fwprintf(stderr, L"Invalid video bitrate: %ls\\n", value);
+                std::fwprintf(stderr, L"Invalid video bitrate: %ls\n", value);
                 return 2;
             }
         } else if (_wcsicmp(key, L"-b:a") == 0) {
             if (!ParseBitrate(value, &options.audioBitrate)) {
-                std::fwprintf(stderr, L"Invalid audio bitrate: %ls\\n", value);
+                std::fwprintf(stderr, L"Invalid audio bitrate: %ls\n", value);
                 return 2;
             }
         } else if (_wcsicmp(key, L"-s") == 0) {
             if (!ParseResolution(value, &options.width, &options.height)) {
-                std::fwprintf(stderr, L"Invalid resolution: %ls\\n", value);
+                std::fwprintf(stderr, L"Invalid resolution: %ls\n", value);
                 return 2;
             }
         } else if (_wcsicmp(key, L"-r") == 0) {
             if (!ParseFrameRate(value, &options.fpsNum, &options.fpsDen)) {
-                std::fwprintf(stderr, L"Invalid frame rate: %ls\\n", value);
+                std::fwprintf(stderr, L"Invalid frame rate: %ls\n", value);
                 return 2;
             }
         } else {
-            std::fwprintf(stderr, L"Unknown option: %ls\\n", key);
+            std::fwprintf(stderr, L"Unknown option: %ls\n", key);
             Usage();
             return 2;
         }
@@ -493,15 +494,15 @@ int wmain(int argc, wchar_t **argv) {
     if (hr == RPC_E_CHANGED_MODE) hr = S_OK;
     if (SUCCEEDED(hr)) hr = MFStartup(MF_VERSION);
     if (SUCCEEDED(hr)) {
-        std::wprintf(L"Input : %ls\\nOutput: %ls\\n", argv[1], argv[2]);
+        std::wprintf(L"Input : %ls\nOutput: %ls\n", argv[1], argv[2]);
         hr = EncodeFile(argv[1], argv[2], options);
         MFShutdown();
     }
     if (comInitialized) CoUninitialize();
     if (FAILED(hr)) {
-        std::fwprintf(stderr, L"\\nEncoding failed: HRESULT 0x%08lX\\n", static_cast<unsigned long>(hr));
+        std::fwprintf(stderr, L"\nEncoding failed: HRESULT 0x%08lX\n", static_cast<unsigned long>(hr));
         return 1;
     }
-    std::wprintf(L"\\nEncoding completed successfully.\\n");
+    std::wprintf(L"\nEncoding completed successfully.\n");
     return 0;
 }
