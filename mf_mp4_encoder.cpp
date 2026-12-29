@@ -419,6 +419,10 @@ static HRESULT EncodeFile(PCWSTR input, PCWSTR output, unsigned audioIndex, unsi
     if (SUCCEEDED(hr)) hr = GetSourceDuration(source, &duration);
     if (SUCCEEDED(hr)) hr = CreateTranscodeProfile(audioIndex, videoIndex, &profile);
     if (SUCCEEDED(hr)) hr = MFCreateTranscodeTopology(source, output, profile, &topology);
+    // Explicitly enable hardware MFTs on the topology before passing it to the Media Session.
+    if (SUCCEEDED(hr)) hr = topology->SetUINT32(
+        MF_TOPOLOGY_HARDWARE_MODE,
+        MFTOPOLOGY_HWMODE_USE_HARDWARE);
     if (SUCCEEDED(hr)) hr = Session::Create(&session);
     if (SUCCEEDED(hr)) hr = session->Start(topology);
     if (SUCCEEDED(hr)) hr = RunSession(session, duration);
