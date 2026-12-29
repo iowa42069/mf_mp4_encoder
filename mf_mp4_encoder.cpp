@@ -230,6 +230,11 @@ public:
             if (type == MESessionEnded) hr = session_->Close();
             else if (type == MESessionClosed) { InterlockedExchange(&closed_, 1); SetEvent(event_); }
         }
+        if (FAILED(eventStatus)) {
+            std::fwprintf(stderr,
+                L"Media Session event %u failed: HRESULT 0x%08lX\\n",
+                static_cast<unsigned>(type), static_cast<unsigned long>(eventStatus));
+        }
         if (SUCCEEDED(hr) && type != MESessionClosed) hr = session_->BeginGetEvent(this, nullptr);
         if (FAILED(hr)) {
             InterlockedExchange(reinterpret_cast<volatile LONG *>(&status_), hr);
@@ -453,6 +458,52 @@ static HRESULT IsVideoSourceNode(IMFTopologyNode *node, bool *isVideo) {
     return hr;
 }
 
+static HRESULT CreateHevcEncoderPreferredTypes(
+    const VideoProfile &profile,
+    IMFMediaType **inputType,
+    IMFMediaType **outputType) {
+    if (!inputType || !outputType) return E_POINTER;
+    *inputType = nullptr;
+    *outputType = nullptr;
+
+    IMFMediaType *input = nullptr;
+    IMFMediaType *output = nullptr;
+    HRESULT hr = MFCreateMediaType(&input);
+    if (SUCCEEDED(hr)) hr = input->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+    if (SUCCEEDED(hr)) hr = input->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
+    if (SUCCEEDED(hr)) hr = MFSetAttributeSize(
+        input, MF_MT_FRAME_SIZE, profile.width, profile.height);
+    if (SUCCEEDED(hr)) hr = MFSetAttributeRatio(
+        input, MF_MT_FRAME_RATE, profile.fpsNum, profile.fpsDen);
+    if (SUCCEEDED(hr)) hr = MFSetAttributeRatio(
+        input, MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
+    if (SUCCEEDED(hr)) hr = input->SetUINT32(
+        MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+
+    if (SUCCEEDED(hr)) hr = MFCreateMediaType(&output);
+    if (SUCCEEDED(hr)) hr = output->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+    if (SUCCEEDED(hr)) hr = output->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_HEVC);
+    if (SUCCEEDED(hr)) hr = MFSetAttributeSize(
+        output, MF_MT_FRAME_SIZE, profile.width, profile.height);
+    if (SUCCEEDED(hr)) hr = MFSetAttributeRatio(
+        output, MF_MT_FRAME_RATE, profile.fpsNum, profile.fpsDen);
+    if (SUCCEEDED(hr)) hr = MFSetAttributeRatio(
+        output, MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
+    if (SUCCEEDED(hr)) hr = output->SetUINT32(
+        MF_MT_AVG_BITRATE, profile.bitrate);
+
+    if (SUCCEEDED(hr)) {
+        *inputType = input;
+        input = nullptr;
+        *outputType = output;
+        output = nullptr;
+    }
+
+    SafeRelease(&output);
+    SafeRelease(&input);
+    return hr;
+}
+
 static HRESULT InsertHardwareHevcEncoder(IMFTopology *topology) {
     if (!topology) return E_POINTER;
 
@@ -487,6 +538,8 @@ static HRESULT InsertHardwareHevcEncoder(IMFTopology *topology) {
     IMFTopologyNode *videoSourceNode = nullptr;
     IMFTopologyNode *downstreamNode = nullptr;
     IMFTopologyNode *encoderNode = nullptr;
+    IMFMediaType *encoderInputType = nullptr;
+    IMFMediaType *encoderOutputType = nullptr;
     DWORD sourceOutputIndex = 0;
     DWORD downstreamInputIndex = 0;
 
@@ -529,8 +582,14 @@ static HRESULT InsertHardwareHevcEncoder(IMFTopology *topology) {
     if (SUCCEEDED(hr) && (!videoSourceNode || !downstreamNode))
         hr = MF_E_NOT_FOUND;
 
+    if (SUCCEEDED(hr)) hr = CreateHevcEncoderPreferredTypes(
+        kVideoProfiles[5], &encoderInputType, &encoderOutputType);
     if (SUCCEEDED(hr)) hr = MFCreateTopologyNode(MF_TOPOLOGY_TRANSFORM_NODE, &encoderNode);
     if (SUCCEEDED(hr)) hr = encoderNode->SetObject(activations[0]);
+    // Specify the encoder's output first, then its expected uncompressed input.
+    // This guides topology negotiation for encoders that require output-first type setup.
+    if (SUCCEEDED(hr)) hr = encoderNode->SetOutputPrefType(0, encoderOutputType);
+    if (SUCCEEDED(hr)) hr = encoderNode->SetInputPrefType(0, encoderInputType);
     if (SUCCEEDED(hr)) hr = topology->AddNode(encoderNode);
 
     bool disconnected = false;
@@ -547,6 +606,8 @@ static HRESULT InsertHardwareHevcEncoder(IMFTopology *topology) {
     }
 
     SafeRelease(&encoderNode);
+    SafeRelease(&encoderOutputType);
+    SafeRelease(&encoderInputType);
     SafeRelease(&downstreamNode);
     SafeRelease(&videoSourceNode);
     for (UINT32 i = 0; i < activationCount; ++i) SafeRelease(&activations[i]);
