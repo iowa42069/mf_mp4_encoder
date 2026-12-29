@@ -292,13 +292,12 @@ static HRESULT SelectVideoEncoder(IMFTopology *topology, PCWSTR alias, const GUI
 
     GUID activationClsid = GUID_NULL;
     HRESULT clsidHr = activations[0]->GetGUID(MFT_TRANSFORM_CLSID_Attribute, &activationClsid);
-    std::fwprintf(stderr, L"  Selected activation CLSID query: 0x%08lX\\n",
+    std::fwprintf(stderr, L"  Selected activation CLSID query: 0x%08lX\n",
                   static_cast<unsigned long>(clsidHr));
 
-    IMFTopologyNode *videoEncoderNode = nullptr;
     WORD nodeCount = 0;
     hr = topology->GetNodeCount(&nodeCount);
-    std::fwprintf(stderr, L"  Transcode topology nodes: %u\\n", nodeCount);
+    std::fwprintf(stderr, L"  Transcode topology nodes: %u\n", nodeCount);
     for (WORD i = 0; SUCCEEDED(hr) && i < nodeCount; ++i) {
         IMFTopologyNode *node = nullptr;
         MF_TOPOLOGY_TYPE nodeType = MF_TOPOLOGY_MAX;
@@ -314,7 +313,7 @@ static HRESULT SelectVideoEncoder(IMFTopology *topology, PCWSTR alias, const GUI
                 std::fwprintf(stderr, L", matches selected activation=%ls",
                     (SUCCEEDED(clsidHr) && nodeClsid == activationClsid) ? L"yes" : L"no");
             }
-            std::fwprintf(stderr, L"\\n");
+            std::fwprintf(stderr, L"\n");
 
             IMFTopologyNode *upstream = nullptr;
             DWORD upstreamOutput = 0;
@@ -323,7 +322,7 @@ static HRESULT SelectVideoEncoder(IMFTopology *topology, PCWSTR alias, const GUI
                 MF_TOPOLOGY_TYPE upstreamType = MF_TOPOLOGY_MAX;
                 HRESULT upstreamTypeHr = upstream->GetNodeType(&upstreamType);
                 std::fwprintf(stderr,
-                    L"    Input 0 upstream node query=0x%08lX, type query=0x%08lX, type=%u, output=%u\\n",
+                    L"    Input 0 upstream node query=0x%08lX, type query=0x%08lX, type=%u, output=%u\n",
                     static_cast<unsigned long>(inputHr),
                     static_cast<unsigned long>(upstreamTypeHr),
                     static_cast<unsigned>(upstreamType), upstreamOutput);
@@ -336,43 +335,30 @@ static HRESULT SelectVideoEncoder(IMFTopology *topology, PCWSTR alias, const GUI
                     GUID inputMajor = GUID_NULL;
                     if (SUCCEEDED(streamHr)) streamHr = handler->GetMajorType(&inputMajor);
                     std::fwprintf(stderr,
-                        L"    Source stream major type query=0x%08lX, video=%ls\\n",
+                        L"    Source stream major type query=0x%08lX, video=%ls\n",
                         static_cast<unsigned long>(streamHr),
                         (SUCCEEDED(streamHr) && inputMajor == MFMediaType_Video) ? L"yes" : L"no");
                     SafeRelease(&handler);
                     SafeRelease(&streamDesc);
                 }
             } else {
-                std::fwprintf(stderr, L"    GetInput(0) failed: 0x%08lX\\n",
+                std::fwprintf(stderr, L"    GetInput(0) failed: 0x%08lX\n",
                               static_cast<unsigned long>(inputHr));
             }
             SafeRelease(&upstream);
 
             IUnknown *nodeObject = nullptr;
             HRESULT objectHr = node->GetObject(&nodeObject);
-            std::fwprintf(stderr, L"    GetObject query=0x%08lX\\n",
+            std::fwprintf(stderr, L"    GetObject query=0x%08lX\n",
                           static_cast<unsigned long>(objectHr));
             SafeRelease(&nodeObject);
         }
         SafeRelease(&node);
     }
 
-    if (SUCCEEDED(hr) && !videoEncoderNode) {
-        std::fwprintf(stderr,
-            L"  No transform node exposed the requested video output type; encoder activation was not assigned.\n");
-        hr = MF_E_TOPO_CODEC_NOT_FOUND;
-    }
-    if (SUCCEEDED(hr)) {
-        WCHAR *name = nullptr;
-        UINT32 length = 0;
-        if (SUCCEEDED(activations[0]->GetAllocatedString(MFT_FRIENDLY_NAME_Attribute, &name, &length)) && name) {
-            std::fwprintf(stderr, L"  Assigning encoder: %ls\n", name);
-            CoTaskMemFree(name);
-        }
-        hr = videoEncoderNode->SetObject(activations[0]);
-    }
 
-    SafeRelease(&videoEncoderNode);
+    std::fwprintf(stderr, L"  Diagnostic pass complete; no encoder assigned yet.\\n");
+    hr = MF_E_TOPO_CODEC_NOT_FOUND;
     for (UINT32 i = 0; i < count; ++i) activations[i]->Release();
     CoTaskMemFree(activations);
     return hr;
