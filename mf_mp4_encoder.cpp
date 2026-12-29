@@ -95,8 +95,12 @@ static HRESULT CreateVideoAttributes(unsigned index, bool hevc, IMFAttributes **
     IMFAttributes *a = nullptr;
     HRESULT hr = MFCreateAttributes(&a, 5);
     if (SUCCEEDED(hr)) hr = a->SetGUID(MF_MT_SUBTYPE, hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264);
-    if (SUCCEEDED(hr)) hr = a->SetUINT32(hevc ? MF_MT_VIDEO_PROFILE : MF_MT_MPEG2_PROFILE,
-        hevc ? eAVEncH265VProfile_Main_420_8 : p.profile);
+    // MF_MT_VIDEO_PROFILE is an alias of MF_MT_MPEG2_PROFILE.
+    // Use the latter directly for compatibility with MinGW-w64 headers.
+    const UINT32 profile = hevc
+        ? static_cast<UINT32>(eAVEncH265VProfile_Main_420_8)
+        : p.profile;
+    if (SUCCEEDED(hr)) hr = a->SetUINT32(MF_MT_MPEG2_PROFILE, profile);
     if (SUCCEEDED(hr)) hr = MFSetAttributeSize(a, MF_MT_FRAME_SIZE, p.width, p.height);
     if (SUCCEEDED(hr)) hr = MFSetAttributeRatio(a, MF_MT_FRAME_RATE, p.fpsNum, p.fpsDen);
     if (SUCCEEDED(hr)) hr = a->SetUINT32(MF_MT_AVG_BITRATE, p.bitrate);
