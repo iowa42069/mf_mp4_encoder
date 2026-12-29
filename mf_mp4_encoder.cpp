@@ -278,15 +278,15 @@ static HRESULT SelectVideoEncoder(IMFTopology *topology, PCWSTR alias, const GUI
     UINT32 count = 0;
     HRESULT hr = EnumerateVideoEncoders(subtype, hardware, &activations, &count);
     if (FAILED(hr)) {
-        std::fwprintf(stderr, L"  Encoder enumeration failed: HRESULT 0x%08lX\\n",
+        std::fwprintf(stderr, L"  Encoder enumeration failed: HRESULT 0x%08lX\n",
                       static_cast<unsigned long>(hr));
         return hr;
     }
-    std::fwprintf(stderr, L"  Matching %ls encoder activations found: %u\\n",
+    std::fwprintf(stderr, L"  Matching %ls encoder activations found: %u\n",
                   hardware ? L"hardware" : L"software", count);
     if (count == 0) {
         CoTaskMemFree(activations);
-        std::fwprintf(stderr, L"  No registered encoder matches the requested output subtype.\\n");
+        std::fwprintf(stderr, L"  No registered encoder matches the requested output subtype.\n");
         return MF_E_TOPO_CODEC_NOT_FOUND;
     }
 
@@ -317,12 +317,12 @@ static HRESULT SelectVideoEncoder(IMFTopology *topology, PCWSTR alias, const GUI
 
                     if (SUCCEEDED(streamHr) && inputMajor == MFMediaType_Video) {
                         std::fwprintf(stderr,
-                            L"  Assigning requested %ls encoder to video transform node %u.\\n",
+                            L"  Assigning requested %ls encoder to video transform node %u.\n",
                             alias, i);
                         hr = node->SetObject(activations[0]);
                         if (SUCCEEDED(hr)) assigned = true;
                         else std::fwprintf(stderr,
-                            L"  SetObject failed: HRESULT 0x%08lX\\n",
+                            L"  SetObject failed: HRESULT 0x%08lX\n",
                             static_cast<unsigned long>(hr));
                     }
                     SafeRelease(&handler);
@@ -340,7 +340,7 @@ static HRESULT SelectVideoEncoder(IMFTopology *topology, PCWSTR alias, const GUI
 
     if (FAILED(hr)) return hr;
     if (!assigned) {
-        std::fwprintf(stderr, L"  Could not identify the video transform node in the transcode topology.\\n");
+        std::fwprintf(stderr, L"  Could not identify the video transform node in the transcode topology.\n");
         return MF_E_TOPO_CODEC_NOT_FOUND;
     }
     return S_OK;
@@ -367,11 +367,20 @@ static HRESULT EncodeFile(PCWSTR input, PCWSTR output, const EncodeOptions &opti
         stage = L"building transcode topology";
         hr = MFCreateTranscodeTopology(source, output, profile, &topology);
     }
-    if (SUCCEEDED(hr)) {
-        stage = L"selecting video encoder";
-        hr = SelectVideoEncoder(topology, options.videoCodec.c_str(),
-                                hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264);
+    if (SUCCEEDED(hr) &&
+        (_wcsicmp(options.videoCodec.c_str(), L"h264_hw") == 0 ||
+         _wcsicmp(options.videoCodec.c_str(), L"hevc_hw") == 0)) {
+        stage = L"selecting hardware video encoder";
+        // MFCreateTranscodeTopology has already built and negotiated its own encoder
+        // branch. Replacing that transform after topology construction breaks type
+        // negotiation (MF_E_NO_MORE_TYPES). Explicit hardware insertion needs a
+        // separately constructed topology; do not mutate this resolved branch.
+        hr = MF_E_TOPO_CODEC_NOT_FOUND;
+        std::fwprintf(stderr,
+            L"Explicit hardware encoder selection is not implemented yet; refusing to substitute an encoder silently.\\n");
     }
+    // For software aliases, let MFCreateTranscodeTopology choose the matching
+    // registered encoder from the requested output subtype in the profile.
     if (SUCCEEDED(hr)) {
         stage = L"creating media session";
         hr = Session::Create(&session);
