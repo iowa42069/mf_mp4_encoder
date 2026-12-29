@@ -232,7 +232,7 @@ public:
         }
         if (FAILED(eventStatus)) {
             std::fwprintf(stderr,
-                L"Media Session event %u failed: HRESULT 0x%08lX\\n",
+                L"Media Session event %u failed: HRESULT 0x%08lX\n",
                 static_cast<unsigned>(type), static_cast<unsigned long>(eventStatus));
         }
         if (SUCCEEDED(hr) && type != MESessionClosed) hr = session_->BeginGetEvent(this, nullptr);
