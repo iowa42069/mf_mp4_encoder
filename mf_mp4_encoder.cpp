@@ -302,7 +302,7 @@ static HRESULT SelectVideoEncoder(IMFTopology *topology, PCWSTR alias, const GUI
         if (SUCCEEDED(hr) && nodeType == MF_TOPOLOGY_TRANSFORM_NODE) {
             IMFMediaType *outputType = nullptr;
             HRESULT typeHr = node->GetOutputPrefType(0, &outputType);
-            WORD inputCount = 0, outputCount = 0;
+            DWORD inputCount = 0, outputCount = 0;
             node->GetInputCount(&inputCount);
             node->GetOutputCount(&outputCount);
             std::fwprintf(stderr,
