@@ -549,7 +549,7 @@ static void DumpFailedTopology(IMFMediaEvent *event) {
                 L"    Node %u: inspection failed (HRESULT 0x%08lX).\n",
                 i, static_cast<unsigned long>(nodeHr));
             if (nodeType == MF_TOPOLOGY_TRANSFORM_NODE) DumpTransformObject(node);
-        SafeRelease(&node);
+            SafeRelease(&node);
             continue;
         }
 
@@ -579,6 +579,7 @@ static void DumpFailedTopology(IMFMediaEvent *event) {
             std::fwprintf(stderr, L", subtype %ls", guidText);
         }
         std::fwprintf(stderr, L"\n");
+        if (nodeType == MF_TOPOLOGY_TRANSFORM_NODE) DumpTransformObject(node);
         SafeRelease(&node);
     }
 
