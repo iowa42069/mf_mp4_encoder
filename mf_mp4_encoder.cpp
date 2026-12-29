@@ -290,41 +290,71 @@ static HRESULT SelectVideoEncoder(IMFTopology *topology, PCWSTR alias, const GUI
         return MF_E_TOPO_CODEC_NOT_FOUND;
     }
 
+    GUID activationClsid = GUID_NULL;
+    HRESULT clsidHr = activations[0]->GetGUID(MFT_TRANSFORM_CLSID_Attribute, &activationClsid);
+    std::fwprintf(stderr, L"  Selected activation CLSID query: 0x%08lX\\n",
+                  static_cast<unsigned long>(clsidHr));
+
     IMFTopologyNode *videoEncoderNode = nullptr;
     WORD nodeCount = 0;
     hr = topology->GetNodeCount(&nodeCount);
-    std::fwprintf(stderr, L"  Transcode topology nodes: %u\n", nodeCount);
+    std::fwprintf(stderr, L"  Transcode topology nodes: %u\\n", nodeCount);
     for (WORD i = 0; SUCCEEDED(hr) && i < nodeCount; ++i) {
         IMFTopologyNode *node = nullptr;
         MF_TOPOLOGY_TYPE nodeType = MF_TOPOLOGY_MAX;
         hr = topology->GetNode(i, &node);
         if (SUCCEEDED(hr)) hr = node->GetNodeType(&nodeType);
         if (SUCCEEDED(hr) && nodeType == MF_TOPOLOGY_TRANSFORM_NODE) {
-            IMFMediaType *outputType = nullptr;
-            HRESULT typeHr = node->GetOutputPrefType(0, &outputType);
-            DWORD inputCount = 0, outputCount = 0;
-            node->GetInputCount(&inputCount);
-            node->GetOutputCount(&outputCount);
+            GUID nodeClsid = GUID_NULL;
+            HRESULT nodeClsidHr = node->GetGUID(MF_TOPONODE_TRANSFORM_OBJECTID, &nodeClsid);
             std::fwprintf(stderr,
-                L"  Transform node %u: input streams=%u, output streams=%u, GetOutputPrefType(0)=0x%08lX\n",
-                i, inputCount, outputCount, static_cast<unsigned long>(typeHr));
-            if (SUCCEEDED(typeHr)) {
-                GUID major = GUID_NULL, nodeSubtype = GUID_NULL;
-                HRESULT majorHr = outputType->GetGUID(MF_MT_MAJOR_TYPE, &major);
-                HRESULT subtypeHr = outputType->GetGUID(MF_MT_SUBTYPE, &nodeSubtype);
-                std::fwprintf(stderr,
-                    L"    Preferred output type: major-attribute=0x%08lX subtype-attribute=0x%08lX\n",
-                    static_cast<unsigned long>(majorHr), static_cast<unsigned long>(subtypeHr));
-                if (SUCCEEDED(majorHr) && SUCCEEDED(subtypeHr) &&
-                    major == MFMediaType_Video && nodeSubtype == subtype) {
-                    videoEncoderNode = node;
-                    videoEncoderNode->AddRef();
-                }
+                L"  Transform node %u: transform CLSID query=0x%08lX",
+                i, static_cast<unsigned long>(nodeClsidHr));
+            if (SUCCEEDED(nodeClsidHr)) {
+                std::fwprintf(stderr, L", matches selected activation=%ls",
+                    (SUCCEEDED(clsidHr) && nodeClsid == activationClsid) ? L"yes" : L"no");
             }
-            SafeRelease(&outputType);
+            std::fwprintf(stderr, L"\\n");
+
+            IMFTopologyNode *upstream = nullptr;
+            DWORD upstreamOutput = 0;
+            HRESULT inputHr = node->GetInput(0, &upstream, &upstreamOutput);
+            if (SUCCEEDED(inputHr)) {
+                MF_TOPOLOGY_TYPE upstreamType = MF_TOPOLOGY_MAX;
+                HRESULT upstreamTypeHr = upstream->GetNodeType(&upstreamType);
+                std::fwprintf(stderr,
+                    L"    Input 0 upstream node query=0x%08lX, type query=0x%08lX, type=%u, output=%u\\n",
+                    static_cast<unsigned long>(inputHr),
+                    static_cast<unsigned long>(upstreamTypeHr),
+                    static_cast<unsigned>(upstreamType), upstreamOutput);
+                if (SUCCEEDED(upstreamTypeHr) && upstreamType == MF_TOPOLOGY_SOURCESTREAM_NODE) {
+                    IMFStreamDescriptor *streamDesc = nullptr;
+                    IMFMediaTypeHandler *handler = nullptr;
+                    HRESULT streamHr = upstream->GetUnknown(
+                        MF_TOPONODE_STREAM_DESCRIPTOR, IID_PPV_ARGS(&streamDesc));
+                    if (SUCCEEDED(streamHr)) streamHr = streamDesc->GetMediaTypeHandler(&handler);
+                    GUID inputMajor = GUID_NULL;
+                    if (SUCCEEDED(streamHr)) streamHr = handler->GetMajorType(&inputMajor);
+                    std::fwprintf(stderr,
+                        L"    Source stream major type query=0x%08lX, video=%ls\\n",
+                        static_cast<unsigned long>(streamHr),
+                        (SUCCEEDED(streamHr) && inputMajor == MFMediaType_Video) ? L"yes" : L"no");
+                    SafeRelease(&handler);
+                    SafeRelease(&streamDesc);
+                }
+            } else {
+                std::fwprintf(stderr, L"    GetInput(0) failed: 0x%08lX\\n",
+                              static_cast<unsigned long>(inputHr));
+            }
+            SafeRelease(&upstream);
+
+            IUnknown *nodeObject = nullptr;
+            HRESULT objectHr = node->GetObject(&nodeObject);
+            std::fwprintf(stderr, L"    GetObject query=0x%08lX\\n",
+                          static_cast<unsigned long>(objectHr));
+            SafeRelease(&nodeObject);
         }
         SafeRelease(&node);
-        if (videoEncoderNode) break;
     }
 
     if (SUCCEEDED(hr) && !videoEncoderNode) {
