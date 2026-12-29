@@ -70,6 +70,8 @@ static const VideoProfile kVideoProfiles[] = {
     { eAVEncH264VProfile_Main, 25, 1, 720, 576, 10000000 },
     { eAVEncH264VProfile_Main, 30, 1, 352, 288, 10000000 },
 };
+static constexpr UINT32 kHevcHardwareBitrate = 1000000; // Match the known-good hevc_qsv test command.
+
 static const AudioProfile kAudioProfiles[] = {
     { 96000, 2, 16, 24000, 0x29 },
     { 48000, 2, 16, 24000, 0x29 },
@@ -182,7 +184,7 @@ static HRESULT CreateHevcHardwareVideoAttributes(
 
     IMFMediaType *type = nullptr;
     HRESULT hr = CreateVideoTypeFromSource(sourceType, MFVideoFormat_HEVC, &type);
-    if (SUCCEEDED(hr)) hr = type->SetUINT32(MF_MT_AVG_BITRATE, kVideoProfiles[5].bitrate);
+    if (SUCCEEDED(hr)) hr = type->SetUINT32(MF_MT_AVG_BITRATE, kHevcHardwareBitrate);
     if (SUCCEEDED(hr)) hr = type->SetUINT32(
         kMFTranscodeDoNotInsertEncoderAttribute, TRUE);
 
@@ -552,7 +554,7 @@ static HRESULT CreateHevcEncoderPreferredTypes(
     if (SUCCEEDED(hr))
         hr = CreateVideoTypeFromSource(sourceType, MFVideoFormat_HEVC, &output);
     if (SUCCEEDED(hr))
-        hr = output->SetUINT32(MF_MT_AVG_BITRATE, kVideoProfiles[5].bitrate);
+        hr = output->SetUINT32(MF_MT_AVG_BITRATE, kHevcHardwareBitrate);
 
     if (SUCCEEDED(hr)) {
         *inputType = input;
@@ -569,7 +571,7 @@ static HRESULT CreateHevcEncoderPreferredTypes(
 static HRESULT InsertHardwareHevcEncoder(
     IMFTopology *topology,
     IMFMediaType *sourceVideoType) {
-    if (!topology) return E_POINTER;
+    if (!topology || !sourceVideoType) return E_POINTER;
 
     MFT_REGISTER_TYPE_INFO inputType = { MFMediaType_Video, MFVideoFormat_NV12 };
     MFT_REGISTER_TYPE_INFO outputType = { MFMediaType_Video, MFVideoFormat_HEVC };
@@ -652,11 +654,27 @@ static HRESULT InsertHardwareHevcEncoder(
         CoTaskMemFree(encoderName);
     }
 
+    if (sourceCompressed && decoderCount > 0) {
+        LPWSTR decoderName = nullptr;
+        UINT32 decoderNameLength = 0;
+        if (SUCCEEDED(decoderActivations[0]->GetAllocatedString(
+                MFT_FRIENDLY_NAME_Attribute, &decoderName, &decoderNameLength)) &&
+            decoderName) {
+            std::wprintf(L"Selected %ls video decoder: %ls\n",
+                         hardwareDecoder ? L"hardware" : L"non-hardware-registered",
+                         decoderName);
+            CoTaskMemFree(decoderName);
+        }
+    } else if (!sourceCompressed) {
+        std::wprintf(L"Input video is already uncompressed; no decoder node is needed.\n");
+    }
+
     IMFTopologyNode *videoSourceNode = nullptr;
     IMFTopologyNode *downstreamNode = nullptr;
     IMFTopologyNode *decoderNode = nullptr;
     IMFTopologyNode *encoderNode = nullptr;
     IMFMediaType *decoderOutputType = nullptr;
+    IMFMediaType *encoderInputType = nullptr;
     IMFMediaType *encoderOutputType = nullptr;
     DWORD sourceOutputIndex = 0;
     DWORD downstreamInputIndex = 0;
@@ -767,6 +785,7 @@ static HRESULT InsertHardwareHevcEncoder(
     SafeRelease(&encoderNode);
     SafeRelease(&decoderNode);
     SafeRelease(&encoderOutputType);
+    SafeRelease(&encoderInputType);
     SafeRelease(&decoderOutputType);
     SafeRelease(&downstreamNode);
     SafeRelease(&videoSourceNode);
