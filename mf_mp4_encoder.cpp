@@ -133,8 +133,13 @@ static HRESULT CreateTranscodeProfile(unsigned audioIndex, unsigned videoIndex, 
     if (SUCCEEDED(hr)) hr = profile->SetAudioAttributes(audio);
     if (SUCCEEDED(hr)) hr = CreateVideoAttributes(videoIndex, &video);
     if (SUCCEEDED(hr)) hr = profile->SetVideoAttributes(video);
-    if (SUCCEEDED(hr)) hr = MFCreateAttributes(&container, 1);
+    if (SUCCEEDED(hr)) hr = MFCreateAttributes(&container, 2);
     if (SUCCEEDED(hr)) hr = container->SetGUID(MF_TRANSCODE_CONTAINERTYPE, MFTranscodeContainerType_MPEG4);
+    // Allow Media Foundation to use hardware transforms when a compatible MFT is available.
+    // The topology loader may still fall back to software transforms.
+    if (SUCCEEDED(hr)) hr = container->SetUINT32(
+        MF_TRANSCODE_TOPOLOGYMODE,
+        MF_TRANSCODE_TOPOLOGYMODE_HARDWARE_ALLOWED);
     if (SUCCEEDED(hr)) hr = profile->SetContainerAttributes(container);
     if (SUCCEEDED(hr)) { *out = profile; profile = nullptr; }
     SafeRelease(&container); SafeRelease(&video); SafeRelease(&audio); SafeRelease(&profile);
