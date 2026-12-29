@@ -479,7 +479,9 @@ int wmain(int argc, wchar_t **argv) {
     if (hr == RPC_E_CHANGED_MODE) hr = S_OK;
     if (SUCCEEDED(hr)) hr = MFStartup(MF_VERSION);
     if (SUCCEEDED(hr)) {
-        std::wprintf(L"Input : %ls\nOutput: %ls\n", argv[1], argv[2]);\n        ReportHardwareVideoEncoders(MFVideoFormat_HEVC, L"HEVC");\n        ReportHardwareVideoEncoders(MFVideoFormat_H264, L"H.264");
+        std::wprintf(L"Input : %ls\nOutput: %ls\n", argv[1], argv[2]);
+        ReportHardwareVideoEncoders(MFVideoFormat_HEVC, L"HEVC");
+        ReportHardwareVideoEncoders(MFVideoFormat_H264, L"H.264");
         hr = EncodeFile(argv[1], argv[2], 1, 5);
         MFShutdown();
     }
