@@ -274,12 +274,12 @@ static HRESULT ListEncoderGroup(DWORD flags, const wchar_t *label) {
     HRESULT hr = MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, flags, nullptr, nullptr,
                            &activations, &count);
     if (FAILED(hr)) {
-        std::wprintf(L"\\n%s: enumeration failed (HRESULT 0x%08lX)\\n",
+        std::wprintf(L"\\n%ls: enumeration failed (HRESULT 0x%08lX)\\n",
                      label, static_cast<unsigned long>(hr));
         return hr;
     }
 
-    std::wprintf(L"\\n%s (%u):\\n", label, count);
+    std::wprintf(L"\\n%ls (%u):\\n", label, count);
     for (UINT32 i = 0; i < count; ++i) {
         WCHAR *name = nullptr;
         UINT32 length = 0;
