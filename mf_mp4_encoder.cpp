@@ -349,14 +349,17 @@ static void ReportResolvedTopologyHardware(IMFMediaEvent *event) {
 }
 
 static void ReportHardwareVideoEncoders(REFGUID outputSubtype, PCWSTR codecName) {
+    // Match the common hardware encoder input surface format and requested bitstream format.
+    // This avoids listing MFTs that advertise the output codec but cannot accept NV12 input.
+    MFT_REGISTER_TYPE_INFO inputType = { MFMediaType_Video, MFVideoFormat_NV12 };
     MFT_REGISTER_TYPE_INFO outputType = { MFMediaType_Video, outputSubtype };
     IMFActivate **activations = nullptr;
     UINT32 count = 0;
 
     HRESULT hr = MFTEnumEx(
         MFT_CATEGORY_VIDEO_ENCODER,
-        MFT_ENUM_FLAG_HARDWARE,
-        nullptr,
+        MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
+        &inputType,
         &outputType,
         &activations,
         &count);
@@ -368,7 +371,7 @@ static void ReportHardwareVideoEncoders(REFGUID outputSubtype, PCWSTR codecName)
         std::wprintf(L"Hardware %ls encoders: none registered with Media Foundation.\n",
                      codecName);
     } else {
-        std::wprintf(L"Hardware %ls encoders registered with Media Foundation: %u\n",
+        std::wprintf(L"Hardware %ls encoders accepting NV12 input: %u\n",
                      codecName, count);
 
         for (UINT32 i = 0; i < count; ++i) {
