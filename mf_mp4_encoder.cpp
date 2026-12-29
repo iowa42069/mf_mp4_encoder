@@ -70,134 +70,6 @@ static HRESULT CreateMediaSource(PCWSTR path, IMFMediaSource **out) {
     return hr;
 }
 
-static void DumpAudioMediaType(const wchar_t *label, IMFMediaType *type) {
-    if (!type) return;
-
-    GUID subtype = GUID_NULL;
-    UINT32 sampleRate = 0, channels = 0, bits = 0, avgBytes = 0, blockAlign = 0;
-    const HRESULT subtypeHr = type->GetGUID(MF_MT_SUBTYPE, &subtype);
-    const HRESULT rateHr = type->GetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, &sampleRate);
-    const HRESULT channelsHr = type->GetUINT32(MF_MT_AUDIO_NUM_CHANNELS, &channels);
-    const HRESULT bitsHr = type->GetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, &bits);
-    const HRESULT avgHr = type->GetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, &avgBytes);
-    const HRESULT alignHr = type->GetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, &blockAlign);
-
-    WCHAR subtypeText[40] = L"(missing)";
-    if (SUCCEEDED(subtypeHr)) StringFromGUID2(subtype, subtypeText, ARRAYSIZE(subtypeText));
-
-    std::fwprintf(stderr, L"  %ls: subtype=%ls, rate=", label, subtypeText);
-    if (SUCCEEDED(rateHr)) std::fwprintf(stderr, L"%u", sampleRate);
-    else std::fwprintf(stderr, L"(missing)");
-    std::fwprintf(stderr, L", channels=");
-    if (SUCCEEDED(channelsHr)) std::fwprintf(stderr, L"%u", channels);
-    else std::fwprintf(stderr, L"(missing)");
-    std::fwprintf(stderr, L", bits=");
-    if (SUCCEEDED(bitsHr)) std::fwprintf(stderr, L"%u", bits);
-    else std::fwprintf(stderr, L"(missing)");
-    std::fwprintf(stderr, L", avg_bytes/sec=");
-    if (SUCCEEDED(avgHr)) std::fwprintf(stderr, L"%u", avgBytes);
-    else std::fwprintf(stderr, L"(missing)");
-    std::fwprintf(stderr, L", block_align=");
-    if (SUCCEEDED(alignHr)) std::fwprintf(stderr, L"%u", blockAlign);
-    else std::fwprintf(stderr, L"(missing)");
-    std::fwprintf(stderr, L"\n");
-}
-
-static void DumpSourceAudioTypes(IMFMediaSource *source) {
-    if (!source) return;
-
-    IMFPresentationDescriptor *pd = nullptr;
-    HRESULT hr = source->CreatePresentationDescriptor(&pd);
-    if (FAILED(hr)) {
-        std::fwprintf(stderr, L"  Could not inspect source audio streams (HRESULT 0x%08lX).\n",
-                      static_cast<unsigned long>(hr));
-        return;
-    }
-
-    DWORD streamCount = 0;
-    hr = pd->GetStreamDescriptorCount(&streamCount);
-    if (FAILED(hr)) {
-        std::fwprintf(stderr, L"  Could not count source streams (HRESULT 0x%08lX).\n",
-                      static_cast<unsigned long>(hr));
-        SafeRelease(&pd);
-        return;
-    }
-
-    std::fwprintf(stderr, L"Source audio stream formats:\n");
-    bool foundAudio = false;
-    for (DWORD i = 0; i < streamCount; ++i) {
-        BOOL selected = FALSE;
-        IMFStreamDescriptor *sd = nullptr;
-        IMFMediaTypeHandler *handler = nullptr;
-        IMFMediaType *type = nullptr;
-        GUID major = GUID_NULL;
-        DWORD streamId = i;
-
-        HRESULT streamHr = pd->GetStreamDescriptorByIndex(i, &selected, &sd);
-        if (SUCCEEDED(streamHr)) streamHr = sd->GetStreamIdentifier(&streamId);
-        if (SUCCEEDED(streamHr)) streamHr = sd->GetMediaTypeHandler(&handler);
-        if (SUCCEEDED(streamHr)) streamHr = handler->GetMajorType(&major);
-        if (SUCCEEDED(streamHr) && major == MFMediaType_Audio) {
-            foundAudio = true;
-            std::fwprintf(stderr, L"  Stream %lu (%ls):\n",
-                          static_cast<unsigned long>(streamId),
-                          selected ? L"selected" : L"not selected");
-            streamHr = handler->GetCurrentMediaType(&type);
-            if (SUCCEEDED(streamHr)) DumpAudioMediaType(L"current type", type);
-            else std::fwprintf(stderr,
-                L"  Could not get current audio type (HRESULT 0x%08lX).\n",
-                static_cast<unsigned long>(streamHr));
-        }
-        SafeRelease(&type);
-        SafeRelease(&handler);
-        SafeRelease(&sd);
-    }
-    if (!foundAudio) std::fwprintf(stderr, L"  No audio stream was found.\n");
-    SafeRelease(&pd);
-}
-
-static void DumpAvailableAacOutputTypes() {
-    IMFCollection *types = nullptr;
-    HRESULT hr = MFTranscodeGetAudioOutputAvailableTypes(
-        MFAudioFormat_AAC, MFT_ENUM_FLAG_ALL, nullptr, &types);
-    if (FAILED(hr)) {
-        std::fwprintf(stderr,
-            L"AAC encoder output-type enumeration failed (HRESULT 0x%08lX).\n",
-            static_cast<unsigned long>(hr));
-        return;
-    }
-
-    DWORD count = 0;
-    hr = types->GetElementCount(&count);
-    if (FAILED(hr)) {
-        std::fwprintf(stderr,
-            L"Could not count AAC encoder output types (HRESULT 0x%08lX).\n",
-            static_cast<unsigned long>(hr));
-        SafeRelease(&types);
-        return;
-    }
-
-    std::fwprintf(stderr, L"AAC encoder advertises %lu output media types:\n",
-                  static_cast<unsigned long>(count));
-    for (DWORD i = 0; i < count; ++i) {
-        IUnknown *unknown = nullptr;
-        IMFMediaType *type = nullptr;
-        hr = types->GetElement(i, &unknown);
-        if (SUCCEEDED(hr)) hr = unknown->QueryInterface(IID_PPV_ARGS(&type));
-        if (SUCCEEDED(hr)) {
-            WCHAR label[48] = {};
-            swprintf(label, ARRAYSIZE(label), L"type %lu", static_cast<unsigned long>(i));
-            DumpAudioMediaType(label, type);
-        } else {
-            std::fwprintf(stderr, L"  AAC output type %lu could not be read (HRESULT 0x%08lX).\n",
-                          static_cast<unsigned long>(i), static_cast<unsigned long>(hr));
-        }
-        SafeRelease(&type);
-        SafeRelease(&unknown);
-    }
-    SafeRelease(&types);
-}
-
 static HRESULT GetSourceDuration(IMFMediaSource *source, MFTIME *duration) {
     if (!source || !duration) return E_POINTER;
     *duration = 0;
@@ -230,32 +102,139 @@ static HRESULT CreateVideoAttributes(const EncodeOptions &options, IMFAttributes
     return hr;
 }
 
-static HRESULT CreateAudioAttributes(const EncodeOptions &options, IMFAttributes **out) {
+static HRESULT GetSourceAudioFormat(IMFMediaSource *source,
+                                      UINT32 *sampleRate, UINT32 *channels) {
+    if (!source || !sampleRate || !channels) return E_POINTER;
+    *sampleRate = 0;
+    *channels = 0;
+
+    IMFPresentationDescriptor *pd = nullptr;
+    HRESULT hr = source->CreatePresentationDescriptor(&pd);
+    DWORD streamCount = 0;
+    if (SUCCEEDED(hr)) hr = pd->GetStreamDescriptorCount(&streamCount);
+
+    HRESULT lastError = MF_E_INVALIDMEDIATYPE;
+    bool foundAudio = false;
+    for (DWORD i = 0; SUCCEEDED(hr) && i < streamCount; ++i) {
+        BOOL selected = FALSE;
+        IMFStreamDescriptor *sd = nullptr;
+        IMFMediaTypeHandler *handler = nullptr;
+        IMFMediaType *type = nullptr;
+        GUID major = GUID_NULL;
+
+        HRESULT streamHr = pd->GetStreamDescriptorByIndex(i, &selected, &sd);
+        if (SUCCEEDED(streamHr)) streamHr = sd->GetMediaTypeHandler(&handler);
+        if (SUCCEEDED(streamHr)) streamHr = handler->GetMajorType(&major);
+        if (SUCCEEDED(streamHr) && major == MFMediaType_Audio && selected) {
+            foundAudio = true;
+            streamHr = handler->GetCurrentMediaType(&type);
+            if (SUCCEEDED(streamHr))
+                streamHr = type->GetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, sampleRate);
+            if (SUCCEEDED(streamHr))
+                streamHr = type->GetUINT32(MF_MT_AUDIO_NUM_CHANNELS, channels);
+            if (SUCCEEDED(streamHr) && *sampleRate && *channels) {
+                SafeRelease(&type);
+                SafeRelease(&handler);
+                SafeRelease(&sd);
+                break;
+            }
+            lastError = FAILED(streamHr) ? streamHr : MF_E_INVALIDMEDIATYPE;
+        }
+        SafeRelease(&type);
+        SafeRelease(&handler);
+        SafeRelease(&sd);
+    }
+
+    SafeRelease(&pd);
+    if (FAILED(hr)) return hr;
+    if (!foundAudio) return MF_E_INVALIDMEDIATYPE;
+    if (!*sampleRate || !*channels) return lastError;
+    return S_OK;
+}
+
+static HRESULT CreateAudioAttributes(const EncodeOptions &options,
+                                     IMFMediaSource *source,
+                                     IMFAttributes **out) {
     if (!out) return E_POINTER;
     *out = nullptr;
     if (options.audioCodec != L"aac") return MF_E_TOPO_CODEC_NOT_FOUND;
-    IMFAttributes *a = nullptr;
-    HRESULT hr = MFCreateAttributes(&a, 8);
-    if (SUCCEEDED(hr)) hr = a->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
-    if (SUCCEEDED(hr)) hr = a->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_AAC);
-    if (SUCCEEDED(hr)) hr = a->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
-    // Let MF_TRANSCODE_ADJUST_PROFILE_USE_SOURCE_ATTRIBUTES supply the input rate.
-    // Let the source channel count flow through to the AAC encoder.
-    if (SUCCEEDED(hr)) hr = a->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, options.audioBitrate / 8);
-    if (SUCCEEDED(hr)) hr = a->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, 1);
-    if (SUCCEEDED(hr)) hr = a->SetUINT32(MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, 0x29);
-    if (SUCCEEDED(hr)) { *out = a; a = nullptr; }
-    SafeRelease(&a);
+
+    UINT32 sourceRate = 0;
+    UINT32 sourceChannels = 0;
+    HRESULT hr = GetSourceAudioFormat(source, &sourceRate, &sourceChannels);
+    if (FAILED(hr)) return hr;
+
+    IMFCollection *availableTypes = nullptr;
+    hr = MFTranscodeGetAudioOutputAvailableTypes(
+        MFAudioFormat_AAC, MFT_ENUM_FLAG_ALL, nullptr, &availableTypes);
+
+    DWORD count = 0;
+    if (SUCCEEDED(hr)) hr = availableTypes->GetElementCount(&count);
+
+    IMFMediaType *bestType = nullptr;
+    UINT64 bestDifference = UINT64_MAX;
+    const UINT32 targetBytesPerSecond = (options.audioBitrate + 4) / 8;
+
+    for (DWORD i = 0; SUCCEEDED(hr) && i < count; ++i) {
+        IUnknown *unknown = nullptr;
+        IMFMediaType *candidate = nullptr;
+        UINT32 rate = 0, channels = 0, bytesPerSecond = 0;
+
+        HRESULT typeHr = availableTypes->GetElement(i, &unknown);
+        if (SUCCEEDED(typeHr)) typeHr = unknown->QueryInterface(IID_PPV_ARGS(&candidate));
+        if (SUCCEEDED(typeHr)) typeHr = candidate->GetUINT32(
+            MF_MT_AUDIO_SAMPLES_PER_SECOND, &rate);
+        if (SUCCEEDED(typeHr)) typeHr = candidate->GetUINT32(
+            MF_MT_AUDIO_NUM_CHANNELS, &channels);
+        if (SUCCEEDED(typeHr)) typeHr = candidate->GetUINT32(
+            MF_MT_AUDIO_AVG_BYTES_PER_SECOND, &bytesPerSecond);
+
+        if (SUCCEEDED(typeHr) && rate == sourceRate && channels == sourceChannels) {
+            const UINT64 difference = bytesPerSecond > targetBytesPerSecond
+                ? static_cast<UINT64>(bytesPerSecond - targetBytesPerSecond)
+                : static_cast<UINT64>(targetBytesPerSecond - bytesPerSecond);
+            if (!bestType || difference < bestDifference) {
+                SafeRelease(&bestType);
+                bestType = candidate;
+                candidate = nullptr;
+                bestDifference = difference;
+            }
+        }
+
+        SafeRelease(&candidate);
+        SafeRelease(&unknown);
+    }
+
+    IMFAttributes *attributes = nullptr;
+    if (SUCCEEDED(hr) && !bestType) hr = MF_E_INVALIDMEDIATYPE;
+    if (SUCCEEDED(hr)) hr = MFCreateAttributes(&attributes, 12);
+    if (SUCCEEDED(hr)) hr = bestType->CopyAllItems(attributes);
+
+    if (SUCCEEDED(hr)) {
+        UINT32 selectedRate = 0, selectedChannels = 0, selectedBytesPerSecond = 0;
+        bestType->GetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, &selectedRate);
+        bestType->GetUINT32(MF_MT_AUDIO_NUM_CHANNELS, &selectedChannels);
+        bestType->GetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, &selectedBytesPerSecond);
+        std::fwprintf(stderr,
+            L"Selected AAC output type: %u Hz, %u channel(s), %u bit/s.\n",
+            selectedRate, selectedChannels, selectedBytesPerSecond * 8);
+        *out = attributes;
+        attributes = nullptr;
+    }
+
+    SafeRelease(&attributes);
+    SafeRelease(&bestType);
+    SafeRelease(&availableTypes);
     return hr;
 }
 
-static HRESULT CreateTranscodeProfile(const EncodeOptions &options, IMFTranscodeProfile **out) {
+static HRESULT CreateTranscodeProfile(const EncodeOptions &options, IMFMediaSource *source, IMFTranscodeProfile **out) {
     if (!out) return E_POINTER;
     *out = nullptr;
     IMFTranscodeProfile *profile = nullptr;
     IMFAttributes *audio = nullptr, *video = nullptr, *container = nullptr;
     HRESULT hr = MFCreateTranscodeProfile(&profile);
-    if (SUCCEEDED(hr)) hr = CreateAudioAttributes(options, &audio);
+    if (SUCCEEDED(hr)) hr = CreateAudioAttributes(options, source, &audio);
     if (SUCCEEDED(hr)) hr = profile->SetAudioAttributes(audio);
     if (SUCCEEDED(hr)) hr = CreateVideoAttributes(options, &video);
     if (SUCCEEDED(hr)) hr = profile->SetVideoAttributes(video);
@@ -496,16 +475,12 @@ static HRESULT EncodeFile(PCWSTR input, PCWSTR output, const EncodeOptions &opti
     const wchar_t *stage = L"opening input";
     HRESULT hr = CreateMediaSource(input, &source);
     if (SUCCEEDED(hr)) {
-        DumpSourceAudioTypes(source);
-        DumpAvailableAacOutputTypes();
-    }
-    if (SUCCEEDED(hr)) {
         stage = L"reading source duration";
         hr = GetSourceDuration(source, &duration);
     }
     if (SUCCEEDED(hr)) {
         stage = L"creating transcode profile";
-        hr = CreateTranscodeProfile(options, &profile);
+        hr = CreateTranscodeProfile(options, source, &profile);
     }
     if (SUCCEEDED(hr)) {
         stage = L"building transcode topology";
