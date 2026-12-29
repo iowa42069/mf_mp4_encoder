@@ -142,6 +142,93 @@ static HRESULT CreateTranscodeProfile(const EncodeOptions &options, IMFTranscode
     return hr;
 }
 
+static const wchar_t *TopologyNodeTypeName(MF_TOPOLOGY_TYPE type) {
+    switch (type) {
+    case MF_TOPOLOGY_OUTPUT_NODE: return L"output";
+    case MF_TOPOLOGY_SOURCESTREAM_NODE: return L"source-stream";
+    case MF_TOPOLOGY_TRANSFORM_NODE: return L"transform";
+    default: return L"unknown";
+    }
+}
+
+static void DumpFailedTopology(IMFMediaEvent *event) {
+    if (!event) return;
+
+    PROPVARIANT value;
+    PropVariantInit(&value);
+    HRESULT hr = event->GetValue(&value);
+    IMFTopology *topology = nullptr;
+    if (SUCCEEDED(hr) && value.vt == VT_UNKNOWN && value.punkVal) {
+        hr = value.punkVal->QueryInterface(IID_PPV_ARGS(&topology));
+    } else if (SUCCEEDED(hr)) {
+        hr = E_UNEXPECTED;
+    }
+    PropVariantClear(&value);
+
+    if (FAILED(hr) || !topology) {
+        std::fwprintf(stderr,
+            L"  Failed-topology details unavailable (event value HRESULT 0x%08lX).\n",
+            static_cast<unsigned long>(hr));
+        SafeRelease(&topology);
+        return;
+    }
+
+    WORD nodeCount = 0;
+    hr = topology->GetNodeCount(&nodeCount);
+    if (FAILED(hr)) {
+        std::fwprintf(stderr,
+            L"  Could not enumerate failed topology nodes (HRESULT 0x%08lX).\n",
+            static_cast<unsigned long>(hr));
+        SafeRelease(&topology);
+        return;
+    }
+
+    std::fwprintf(stderr, L"  Failed topology contains %u nodes:\n", nodeCount);
+    for (WORD i = 0; i < nodeCount; ++i) {
+        IMFTopologyNode *node = nullptr;
+        MF_TOPOLOGY_TYPE nodeType = MF_TOPOLOGY_MAX;
+        HRESULT nodeHr = topology->GetNode(i, &node);
+        if (SUCCEEDED(nodeHr)) nodeHr = node->GetNodeType(&nodeType);
+        if (FAILED(nodeHr)) {
+            std::fwprintf(stderr,
+                L"    Node %u: inspection failed (HRESULT 0x%08lX).\n",
+                i, static_cast<unsigned long>(nodeHr));
+            SafeRelease(&node);
+            continue;
+        }
+
+        UINT32 errorCode = 0;
+        HRESULT errorHr = node->GetUINT32(MF_TOPONODE_ERRORCODE, &errorCode);
+        GUID majorType = GUID_NULL;
+        GUID subtype = GUID_NULL;
+        const HRESULT majorHr = node->GetGUID(MF_TOPONODE_ERROR_MAJORTYPE, &majorType);
+        const HRESULT subtypeHr = node->GetGUID(MF_TOPONODE_ERROR_SUBTYPE, &subtype);
+
+        std::fwprintf(stderr, L"    Node %u (%ls)", i, TopologyNodeTypeName(nodeType));
+        if (SUCCEEDED(errorHr)) {
+            std::fwprintf(stderr, L": error 0x%08lX",
+                          static_cast<unsigned long>(errorCode));
+        } else {
+            std::fwprintf(stderr, L": no MF_TOPONODE_ERRORCODE");
+        }
+
+        if (SUCCEEDED(majorHr)) {
+            WCHAR guidText[40] = {};
+            StringFromGUID2(majorType, guidText, ARRAYSIZE(guidText));
+            std::fwprintf(stderr, L", major type %ls", guidText);
+        }
+        if (SUCCEEDED(subtypeHr)) {
+            WCHAR guidText[40] = {};
+            StringFromGUID2(subtype, guidText, ARRAYSIZE(guidText));
+            std::fwprintf(stderr, L", subtype %ls", guidText);
+        }
+        std::fwprintf(stderr, L"\n");
+        SafeRelease(&node);
+    }
+
+    SafeRelease(&topology);
+}
+
 class Session final : public IMFAsyncCallback {
 public:
     Session() : refs_(1), session_(nullptr), clock_(nullptr), event_(nullptr), status_(S_OK), closed_(false) {}
@@ -181,9 +268,13 @@ public:
         HRESULT eventStatus = S_OK;
         if (SUCCEEDED(hr)) hr = ev->GetStatus(&eventStatus);
         if (SUCCEEDED(hr) && FAILED(eventStatus)) {
+            const wchar_t *eventName = type == MESessionTopologySet
+                ? L"MESessionTopologySet"
+                : type == MEError ? L"MEError" : L"unknown";
             std::fwprintf(stderr,
-                L"Media Session event %u reported failure: HRESULT 0x%08lX\n",
-                static_cast<unsigned>(type), static_cast<unsigned long>(eventStatus));
+                L"Media Session event %ls (%u) reported failure: HRESULT 0x%08lX\\n",
+                eventName, static_cast<unsigned>(type), static_cast<unsigned long>(eventStatus));
+            if (type == MESessionTopologySet) DumpFailedTopology(ev);
             hr = eventStatus;
         }
         if (SUCCEEDED(hr)) {
