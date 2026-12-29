@@ -180,7 +180,12 @@ public:
         if (SUCCEEDED(hr)) hr = ev->GetType(&type);
         HRESULT eventStatus = S_OK;
         if (SUCCEEDED(hr)) hr = ev->GetStatus(&eventStatus);
-        if (SUCCEEDED(hr) && FAILED(eventStatus)) hr = eventStatus;
+        if (SUCCEEDED(hr) && FAILED(eventStatus)) {
+            std::fwprintf(stderr,
+                L"Media Session event %u reported failure: HRESULT 0x%08lX\\n",
+                static_cast<unsigned>(type), static_cast<unsigned long>(eventStatus));
+            hr = eventStatus;
+        }
         if (SUCCEEDED(hr)) {
             if (type == MESessionEnded) hr = session_->Close();
             else if (type == MESessionClosed) { InterlockedExchange(&closed_, 1); SetEvent(event_); }
@@ -250,101 +255,6 @@ static HRESULT RunSession(Session *session, MFTIME duration) {
 }
 
 
-static bool IsHevcAlias(PCWSTR alias) {
-    return alias && (_wcsicmp(alias, L"hevc") == 0 || _wcsicmp(alias, L"hevc_hw") == 0);
-}
-
-static HRESULT EnumerateVideoEncoders(const GUID &subtype, bool hardware,
-                                      IMFActivate ***out, UINT32 *count) {
-    if (!out || !count) return E_POINTER;
-    *out = nullptr;
-    *count = 0;
-    MFT_REGISTER_TYPE_INFO outputType = { MFMediaType_Video, subtype };
-    DWORD flags = hardware
-        ? MFT_ENUM_FLAG_HARDWARE
-        : (MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_ASYNCMFT | MFT_ENUM_FLAG_LOCALMFT);
-    return MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, flags, nullptr, &outputType, out, count);
-}
-
-static HRESULT SelectVideoEncoder(IMFTopology *topology, PCWSTR alias, const GUID &subtype) {
-    if (!topology || !alias) return E_POINTER;
-    bool hardware = false;
-    if (_wcsicmp(alias, L"h264_hw") == 0 || _wcsicmp(alias, L"hevc_hw") == 0)
-        hardware = true;
-    else if (_wcsicmp(alias, L"h264") != 0 && _wcsicmp(alias, L"hevc") != 0)
-        return E_INVALIDARG;
-
-    IMFActivate **activations = nullptr;
-    UINT32 count = 0;
-    HRESULT hr = EnumerateVideoEncoders(subtype, hardware, &activations, &count);
-    if (FAILED(hr)) {
-        std::fwprintf(stderr, L"  Encoder enumeration failed: HRESULT 0x%08lX\n",
-                      static_cast<unsigned long>(hr));
-        return hr;
-    }
-    std::fwprintf(stderr, L"  Matching %ls encoder activations found: %u\n",
-                  hardware ? L"hardware" : L"software", count);
-    if (count == 0) {
-        CoTaskMemFree(activations);
-        std::fwprintf(stderr, L"  No registered encoder matches the requested output subtype.\n");
-        return MF_E_TOPO_CODEC_NOT_FOUND;
-    }
-
-    WORD nodeCount = 0;
-    hr = topology->GetNodeCount(&nodeCount);
-    bool assigned = false;
-    for (WORD i = 0; SUCCEEDED(hr) && i < nodeCount; ++i) {
-        IMFTopologyNode *node = nullptr;
-        MF_TOPOLOGY_TYPE nodeType = MF_TOPOLOGY_MAX;
-        hr = topology->GetNode(i, &node);
-        if (SUCCEEDED(hr)) hr = node->GetNodeType(&nodeType);
-
-        if (SUCCEEDED(hr) && nodeType == MF_TOPOLOGY_TRANSFORM_NODE) {
-            IMFTopologyNode *upstream = nullptr;
-            DWORD upstreamOutput = 0;
-            HRESULT inputHr = node->GetInput(0, &upstream, &upstreamOutput);
-            if (SUCCEEDED(inputHr)) {
-                MF_TOPOLOGY_TYPE upstreamType = MF_TOPOLOGY_MAX;
-                HRESULT upstreamTypeHr = upstream->GetNodeType(&upstreamType);
-                if (SUCCEEDED(upstreamTypeHr) && upstreamType == MF_TOPOLOGY_SOURCESTREAM_NODE) {
-                    IMFStreamDescriptor *streamDesc = nullptr;
-                    IMFMediaTypeHandler *handler = nullptr;
-                    GUID inputMajor = GUID_NULL;
-                    HRESULT streamHr = upstream->GetUnknown(
-                        MF_TOPONODE_STREAM_DESCRIPTOR, IID_PPV_ARGS(&streamDesc));
-                    if (SUCCEEDED(streamHr)) streamHr = streamDesc->GetMediaTypeHandler(&handler);
-                    if (SUCCEEDED(streamHr)) streamHr = handler->GetMajorType(&inputMajor);
-
-                    if (SUCCEEDED(streamHr) && inputMajor == MFMediaType_Video) {
-                        std::fwprintf(stderr,
-                            L"  Assigning requested %ls encoder to video transform node %u.\n",
-                            alias, i);
-                        hr = node->SetObject(activations[0]);
-                        if (SUCCEEDED(hr)) assigned = true;
-                        else std::fwprintf(stderr,
-                            L"  SetObject failed: HRESULT 0x%08lX\n",
-                            static_cast<unsigned long>(hr));
-                    }
-                    SafeRelease(&handler);
-                    SafeRelease(&streamDesc);
-                }
-            }
-            SafeRelease(&upstream);
-        }
-        SafeRelease(&node);
-        if (assigned || FAILED(hr)) break;
-    }
-
-    for (UINT32 i = 0; i < count; ++i) activations[i]->Release();
-    CoTaskMemFree(activations);
-
-    if (FAILED(hr)) return hr;
-    if (!assigned) {
-        std::fwprintf(stderr, L"  Could not identify the video transform node in the transcode topology.\n");
-        return MF_E_TOPO_CODEC_NOT_FOUND;
-    }
-    return S_OK;
-}
 
 static HRESULT EncodeFile(PCWSTR input, PCWSTR output, const EncodeOptions &options) {
     IMFMediaSource *source = nullptr;
