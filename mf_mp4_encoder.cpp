@@ -5,6 +5,7 @@
 #include <propvarutil.h>
 #include <mfapi.h>
 #include <mfidl.h>
+#include <mftransform.h>
 #include <mferror.h>
 #include <wmcodecdsp.h>
 #include <codecapi.h>
@@ -348,6 +349,163 @@ static const wchar_t *TopologyNodeTypeName(MF_TOPOLOGY_TYPE type) {
     }
 }
 
+static void DumpMediaTypeDetails(const wchar_t *label, IMFMediaType *type) {
+    if (!type) return;
+
+    GUID major = GUID_NULL, subtype = GUID_NULL;
+    UINT32 width = 0, height = 0, fpsNum = 0, fpsDen = 0;
+    UINT32 interlace = 0, bitrate = 0;
+    const HRESULT majorHr = type->GetGUID(MF_MT_MAJOR_TYPE, &major);
+    const HRESULT subtypeHr = type->GetGUID(MF_MT_SUBTYPE, &subtype);
+    WCHAR majorText[40] = L"(missing)", subtypeText[40] = L"(missing)";
+    if (SUCCEEDED(majorHr)) StringFromGUID2(major, majorText, ARRAYSIZE(majorText));
+    if (SUCCEEDED(subtypeHr)) StringFromGUID2(subtype, subtypeText, ARRAYSIZE(subtypeText));
+
+    std::fwprintf(stderr, L"      %ls: major=%ls subtype=%ls",
+                  label, majorText, subtypeText);
+    if (SUCCEEDED(MFGetAttributeSize(type, MF_MT_FRAME_SIZE, &width, &height)))
+        std::fwprintf(stderr, L", size=%ux%u", width, height);
+    if (SUCCEEDED(MFGetAttributeRatio(type, MF_MT_FRAME_RATE, &fpsNum, &fpsDen)))
+        std::fwprintf(stderr, L", fps=%u/%u", fpsNum, fpsDen);
+    if (SUCCEEDED(type->GetUINT32(MF_MT_INTERLACE_MODE, &interlace)))
+        std::fwprintf(stderr, L", interlace=%u", interlace);
+    if (SUCCEEDED(type->GetUINT32(MF_MT_AVG_BITRATE, &bitrate)))
+        std::fwprintf(stderr, L", bitrate=%u", bitrate);
+    std::fwprintf(stderr, L"\n");
+}
+
+static void DumpTransformObject(IMFTopologyNode *node) {
+    if (!node) return;
+
+    GUID nodeClsid = GUID_NULL;
+    if (SUCCEEDED(node->GetGUID(MF_TOPONODE_TRANSFORM_OBJECTID, &nodeClsid))) {
+        WCHAR text[40] = {};
+        StringFromGUID2(nodeClsid, text, ARRAYSIZE(text));
+        std::fwprintf(stderr, L"      topology transform CLSID: %ls\n", text);
+    }
+
+    IUnknown *object = nullptr;
+    HRESULT hr = node->GetObject(&object);
+    if (FAILED(hr) || !object) {
+        std::fwprintf(stderr, L"      transform object unavailable (HRESULT 0x%08lX)\n",
+                      static_cast<unsigned long>(hr));
+        return;
+    }
+
+    IMFActivate *activation = nullptr;
+    if (SUCCEEDED(object->QueryInterface(IID_PPV_ARGS(&activation)))) {
+        WCHAR *name = nullptr;
+        UINT32 length = 0;
+        if (SUCCEEDED(activation->GetAllocatedString(
+                MFT_FRIENDLY_NAME_Attribute, &name, &length)) && name) {
+            std::fwprintf(stderr, L"      MFT activation: %ls\n", name);
+            CoTaskMemFree(name);
+        } else {
+            std::fwprintf(stderr, L"      MFT activation has no friendly name\n");
+        }
+        GUID clsid = GUID_NULL;
+        if (SUCCEEDED(activation->GetGUID(MFT_TRANSFORM_CLSID_Attribute, &clsid))) {
+            WCHAR text[40] = {};
+            StringFromGUID2(clsid, text, ARRAYSIZE(text));
+            std::fwprintf(stderr, L"      activation CLSID: %ls\n", text);
+        }
+    }
+
+    IMFTransform *transform = nullptr;
+    hr = object->QueryInterface(IID_PPV_ARGS(&transform));
+    if (SUCCEEDED(hr) && transform) {
+        IMFAttributes *attributes = nullptr;
+        if (SUCCEEDED(transform->GetAttributes(&attributes)) && attributes) {
+            WCHAR *name = nullptr;
+            UINT32 length = 0;
+            if (SUCCEEDED(attributes->GetAllocatedString(
+                    MFT_FRIENDLY_NAME_Attribute, &name, &length)) && name) {
+                std::fwprintf(stderr, L"      MFT instance: %ls\n", name);
+                CoTaskMemFree(name);
+            }
+            GUID clsid = GUID_NULL;
+            if (SUCCEEDED(attributes->GetGUID(MFT_TRANSFORM_CLSID_Attribute, &clsid))) {
+                WCHAR text[40] = {};
+                StringFromGUID2(clsid, text, ARRAYSIZE(text));
+                std::fwprintf(stderr, L"      instance CLSID: %ls\n", text);
+            }
+        }
+        SafeRelease(&attributes);
+
+        DWORD inputCount = 0, outputCount = 0;
+        hr = transform->GetStreamCount(&inputCount, &outputCount);
+        if (SUCCEEDED(hr)) {
+            std::fwprintf(stderr, L"      MFT streams: %lu input, %lu output\n",
+                          static_cast<unsigned long>(inputCount),
+                          static_cast<unsigned long>(outputCount));
+            DWORD inputIds[16] = {}, outputIds[16] = {};
+            const bool haveIds = inputCount <= ARRAYSIZE(inputIds) &&
+                                 outputCount <= ARRAYSIZE(outputIds);
+            if (haveIds) {
+                HRESULT idsHr = transform->GetStreamIDs(
+                    inputCount, inputIds, outputCount, outputIds);
+                if (FAILED(idsHr)) {
+                    for (DWORD i = 0; i < inputCount; ++i) inputIds[i] = i;
+                    for (DWORD i = 0; i < outputCount; ++i) outputIds[i] = i;
+                }
+            }
+
+            for (DWORD i = 0; haveIds && i < inputCount; ++i) {
+                IMFMediaType *type = nullptr;
+                HRESULT typeHr = transform->GetInputCurrentType(inputIds[i], &type);
+                std::fwprintf(stderr,
+                    L"      input stream %lu current type: HRESULT 0x%08lX\n",
+                    static_cast<unsigned long>(inputIds[i]),
+                    static_cast<unsigned long>(typeHr));
+                if (SUCCEEDED(typeHr)) DumpMediaTypeDetails(L"current", type);
+                SafeRelease(&type);
+
+                for (DWORD index = 0; index < 4; ++index) {
+                    type = nullptr;
+                    typeHr = transform->GetInputAvailableType(inputIds[i], index, &type);
+                    if (FAILED(typeHr)) break;
+                    WCHAR label[40] = {};
+                    swprintf(label, ARRAYSIZE(label), L"available input %lu",
+                             static_cast<unsigned long>(index));
+                    DumpMediaTypeDetails(label, type);
+                    SafeRelease(&type);
+                }
+            }
+            for (DWORD i = 0; haveIds && i < outputCount; ++i) {
+                IMFMediaType *type = nullptr;
+                HRESULT typeHr = transform->GetOutputCurrentType(outputIds[i], &type);
+                std::fwprintf(stderr,
+                    L"      output stream %lu current type: HRESULT 0x%08lX\n",
+                    static_cast<unsigned long>(outputIds[i]),
+                    static_cast<unsigned long>(typeHr));
+                if (SUCCEEDED(typeHr)) DumpMediaTypeDetails(L"current", type);
+                SafeRelease(&type);
+
+                for (DWORD index = 0; index < 4; ++index) {
+                    type = nullptr;
+                    typeHr = transform->GetOutputAvailableType(outputIds[i], index, &type);
+                    if (FAILED(typeHr)) break;
+                    WCHAR label[40] = {};
+                    swprintf(label, ARRAYSIZE(label), L"available output %lu",
+                             static_cast<unsigned long>(index));
+                    DumpMediaTypeDetails(label, type);
+                    SafeRelease(&type);
+                }
+            }
+        } else {
+            std::fwprintf(stderr, L"      GetStreamCount failed (HRESULT 0x%08lX)\n",
+                          static_cast<unsigned long>(hr));
+        }
+    } else {
+        std::fwprintf(stderr, L"      node object is not an IMFTransform (QI HRESULT 0x%08lX)\n",
+                      static_cast<unsigned long>(hr));
+    }
+
+    SafeRelease(&transform);
+    SafeRelease(&activation);
+    SafeRelease(&object);
+}
+
 static void DumpFailedTopology(IMFMediaEvent *event) {
     if (!event) return;
 
@@ -390,7 +548,8 @@ static void DumpFailedTopology(IMFMediaEvent *event) {
             std::fwprintf(stderr,
                 L"    Node %u: inspection failed (HRESULT 0x%08lX).\n",
                 i, static_cast<unsigned long>(nodeHr));
-            SafeRelease(&node);
+            if (nodeType == MF_TOPOLOGY_TRANSFORM_NODE) DumpTransformObject(node);
+        SafeRelease(&node);
             continue;
         }
 
