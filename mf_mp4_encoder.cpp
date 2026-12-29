@@ -6,6 +6,7 @@
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mferror.h>
+#include <mftransform.h>
 #include <wmcodecdsp.h>
 #include <codecapi.h>
 #include <cstdio>
@@ -186,6 +187,7 @@ public:
         if (SUCCEEDED(hr)) hr = ev->GetStatus(&eventStatus);
         if (SUCCEEDED(hr) && FAILED(eventStatus)) hr = eventStatus;
         if (SUCCEEDED(hr)) {
+            if (type == MESessionTopologyStatus) ReportResolvedTopologyHardware(ev);
             if (type == MESessionEnded) hr = session_->Close();
             else if (type == MESessionClosed) { InterlockedExchange(&closed_, 1); SetEvent(event_); }
         }
@@ -236,6 +238,106 @@ private:
     volatile HRESULT status_;
     volatile LONG closed_;
 };
+
+static bool IsVideoEncoderNode(IMFTopologyNode *node) {
+    IMFMediaType *inputType = nullptr;
+    IMFMediaType *outputType = nullptr;
+    bool isEncoder = false;
+
+    HRESULT hr = MFGetTopoNodeCurrentType(node, 0, FALSE, &inputType);
+    if (SUCCEEDED(hr)) hr = MFGetTopoNodeCurrentType(node, 0, TRUE, &outputType);
+
+    if (SUCCEEDED(hr)) {
+        GUID inputMajor = GUID_NULL;
+        GUID outputMajor = GUID_NULL;
+        BOOL inputCompressed = TRUE;
+        BOOL outputCompressed = FALSE;
+
+        hr = inputType->GetMajorType(&inputMajor);
+        if (SUCCEEDED(hr)) hr = outputType->GetMajorType(&outputMajor);
+        if (SUCCEEDED(hr)) hr = inputType->IsCompressedFormat(&inputCompressed);
+        if (SUCCEEDED(hr)) hr = outputType->IsCompressedFormat(&outputCompressed);
+
+        isEncoder = SUCCEEDED(hr) &&
+                    inputMajor == MFMediaType_Video &&
+                    outputMajor == MFMediaType_Video &&
+                    !inputCompressed &&
+                    outputCompressed;
+    }
+
+    SafeRelease(&outputType);
+    SafeRelease(&inputType);
+    return isEncoder;
+}
+
+static void ReportResolvedTopologyHardware(IMFMediaEvent *event) {
+    UINT32 topologyStatus = MF_TOPOSTATUS_INVALID;
+    if (FAILED(event->GetUINT32(MF_EVENT_TOPOLOGY_STATUS, &topologyStatus)) ||
+        topologyStatus != MF_TOPOSTATUS_READY) {
+        return;
+    }
+
+    PROPVARIANT value;
+    PropVariantInit(&value);
+    IMFTopology *topology = nullptr;
+    HRESULT hr = event->GetValue(&value);
+    if (SUCCEEDED(hr) && value.vt == VT_UNKNOWN && value.punkVal) {
+        hr = value.punkVal->QueryInterface(IID_PPV_ARGS(&topology));
+    } else if (SUCCEEDED(hr)) {
+        hr = E_UNEXPECTED;
+    }
+    PropVariantClear(&value);
+
+    if (FAILED(hr) || !topology) {
+        std::printf("\\nResolved topology: could not inspect hardware transforms.\\n");
+        SafeRelease(&topology);
+        return;
+    }
+
+    WORD nodeCount = 0;
+    hr = topology->GetNodeCount(&nodeCount);
+    UINT32 hardwareMfts = 0;
+    UINT32 videoEncoders = 0;
+    UINT32 hardwareVideoEncoders = 0;
+
+    for (WORD i = 0; SUCCEEDED(hr) && i < nodeCount; ++i) {
+        IMFTopologyNode *node = nullptr;
+        MF_TOPOLOGY_TYPE nodeType = MF_TOPOLOGY_MAX;
+
+        hr = topology->GetNode(i, &node);
+        if (SUCCEEDED(hr)) hr = node->GetNodeType(&nodeType);
+
+        if (SUCCEEDED(hr) && nodeType == MF_TOPOLOGY_TRANSFORM_NODE) {
+            UINT32 urlLength = 0;
+            const bool isHardwareMft =
+                SUCCEEDED(node->GetStringLength(MFT_ENUM_HARDWARE_URL_Attribute, &urlLength));
+
+            if (isHardwareMft) ++hardwareMfts;
+
+            if (IsVideoEncoderNode(node)) {
+                ++videoEncoders;
+                if (isHardwareMft) ++hardwareVideoEncoders;
+            }
+        }
+
+        SafeRelease(&node);
+    }
+
+    if (SUCCEEDED(hr)) {
+        std::printf("\\nResolved topology: %u hardware MFT(s).\\n", hardwareMfts);
+        if (videoEncoders == 0) {
+            std::printf("Video encoder transform: not identified.\\n");
+        } else {
+            std::printf("Video encoder transform(s): %u (hardware: %u).\\n",
+                        videoEncoders, hardwareVideoEncoders);
+        }
+    } else {
+        std::printf("\\nResolved topology: inspection failed (HRESULT 0x%08lX).\\n",
+                    static_cast<unsigned long>(hr));
+    }
+
+    SafeRelease(&topology);
+}
 
 static HRESULT RunSession(Session *session, MFTIME duration) {
     unsigned last = 0;
