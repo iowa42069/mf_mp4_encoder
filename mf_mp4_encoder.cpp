@@ -574,6 +574,7 @@ static HRESULT InsertHardwareHevcEncoder(
     IMFMediaType *sourceVideoType) {
     if (!topology || !sourceVideoType) return E_POINTER;
 
+    // Select the Intel-class hardware encoder by its registered NV12 -> HEVC types.
     MFT_REGISTER_TYPE_INFO inputType = { MFMediaType_Video, MFVideoFormat_NV12 };
     MFT_REGISTER_TYPE_INFO outputType = { MFMediaType_Video, MFVideoFormat_HEVC };
     IMFActivate **activations = nullptr;
@@ -593,88 +594,18 @@ static HRESULT InsertHardwareHevcEncoder(
         return MF_E_TOPO_CODEC_NOT_FOUND;
     }
 
-    IMFActivate **decoderActivations = nullptr;
-    UINT32 decoderCount = 0;
-    bool hardwareDecoder = false;
-    BOOL sourceCompressed = FALSE;
-    hr = sourceVideoType->IsCompressedFormat(&sourceCompressed);
-
-    GUID sourceSubtype = GUID_NULL;
-    if (SUCCEEDED(hr)) hr = sourceVideoType->GetGUID(MF_MT_SUBTYPE, &sourceSubtype);
-
-    if (SUCCEEDED(hr) && sourceCompressed) {
-        MFT_REGISTER_TYPE_INFO decoderInput = { MFMediaType_Video, sourceSubtype };
-        MFT_REGISTER_TYPE_INFO decoderOutput = { MFMediaType_Video, MFVideoFormat_NV12 };
-
-        hr = MFTEnumEx(
-            MFT_CATEGORY_VIDEO_DECODER,
-            MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
-            &decoderInput,
-            &decoderOutput,
-            &decoderActivations,
-            &decoderCount);
-
-        if (SUCCEEDED(hr) && decoderCount > 0) {
-            hardwareDecoder = true;
-        } else {
-            // Some DXVA-capable Microsoft decoders are registered as local MFTs,
-            // not as hardware MFTs. Fall back to a normal decoder if necessary.
-            if (decoderActivations) {
-                for (UINT32 i = 0; i < decoderCount; ++i) SafeRelease(&decoderActivations[i]);
-                CoTaskMemFree(decoderActivations);
-                decoderActivations = nullptr;
-                decoderCount = 0;
-            }
-            hr = MFTEnumEx(
-                MFT_CATEGORY_VIDEO_DECODER,
-                MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_ASYNCMFT |
-                    MFT_ENUM_FLAG_LOCALMFT | MFT_ENUM_FLAG_SORTANDFILTER,
-                &decoderInput,
-                &decoderOutput,
-                &decoderActivations,
-                &decoderCount);
-        }
-
-        if (SUCCEEDED(hr) && decoderCount == 0)
-            hr = MF_E_TOPO_CODEC_NOT_FOUND;
-    }
-
-    if (FAILED(hr)) {
-        for (UINT32 i = 0; i < activationCount; ++i) SafeRelease(&activations[i]);
-        CoTaskMemFree(activations);
-        if (decoderActivations) CoTaskMemFree(decoderActivations);
-        return hr;
-    }
-
     LPWSTR encoderName = nullptr;
     UINT32 encoderNameLength = 0;
     if (SUCCEEDED(activations[0]->GetAllocatedString(
             MFT_FRIENDLY_NAME_Attribute, &encoderName, &encoderNameLength)) &&
         encoderName) {
-        std::wprintf(L"Selected hardware video encoder: %ls\n", encoderName);
+        std::wprintf(L"Selected hardware video encoder: %ls\\n", encoderName);
         CoTaskMemFree(encoderName);
-    }
-
-    if (sourceCompressed && decoderCount > 0) {
-        LPWSTR decoderName = nullptr;
-        UINT32 decoderNameLength = 0;
-        if (SUCCEEDED(decoderActivations[0]->GetAllocatedString(
-                MFT_FRIENDLY_NAME_Attribute, &decoderName, &decoderNameLength)) &&
-            decoderName) {
-            std::wprintf(L"Selected %ls video decoder: %ls\n",
-                         hardwareDecoder ? L"hardware" : L"non-hardware-registered",
-                         decoderName);
-            CoTaskMemFree(decoderName);
-        }
-    } else if (!sourceCompressed) {
-        std::wprintf(L"Input video is already uncompressed; no decoder node is needed.\n");
     }
 
     IMFTopologyNode *videoSourceNode = nullptr;
     IMFTopologyNode *downstreamNode = nullptr;
-    IMFTopologyNode *decoderNode = nullptr;
     IMFTopologyNode *encoderNode = nullptr;
-    IMFMediaType *decoderOutputType = nullptr;
     IMFMediaType *encoderInputType = nullptr;
     IMFMediaType *encoderOutputType = nullptr;
     DWORD sourceOutputIndex = 0;
@@ -719,85 +650,58 @@ static HRESULT InsertHardwareHevcEncoder(
     if (SUCCEEDED(hr) && (!videoSourceNode || !downstreamNode))
         hr = MF_E_NOT_FOUND;
 
-    IMFMediaType *decoderInputType = sourceVideoType;
-    if (decoderInputType) decoderInputType->AddRef();
-
     if (SUCCEEDED(hr))
-        hr = CreateVideoTypeFromSource(sourceVideoType, MFVideoFormat_NV12, &decoderOutputType);
-    if (SUCCEEDED(hr))
-        hr = CreateHevcEncoderPreferredTypes(sourceVideoType, &encoderInputType, &encoderOutputType);
-
-    if (SUCCEEDED(hr) && sourceCompressed)
-        hr = MFCreateTopologyNode(MF_TOPOLOGY_TRANSFORM_NODE, &decoderNode);
-    if (SUCCEEDED(hr) && sourceCompressed)
-        hr = decoderNode->SetObject(decoderActivations[0]);
-    if (SUCCEEDED(hr) && sourceCompressed)
-        hr = decoderNode->SetInputPrefType(0, decoderInputType);
-    if (SUCCEEDED(hr) && sourceCompressed)
-        hr = decoderNode->SetOutputPrefType(0, decoderOutputType);
-
+        hr = CreateHevcEncoderPreferredTypes(
+            sourceVideoType, &encoderInputType, &encoderOutputType);
     if (SUCCEEDED(hr))
         hr = MFCreateTopologyNode(MF_TOPOLOGY_TRANSFORM_NODE, &encoderNode);
     if (SUCCEEDED(hr))
         hr = encoderNode->SetObject(activations[0]);
-    // Advertise the encoded output and uncompressed NV12 input before negotiation.
+
+    // The encoder accepts NV12. Leave the compressed-source decode stage to the
+    // Media Session's topology loader so it can configure its normal DXVA path.
     if (SUCCEEDED(hr))
         hr = encoderNode->SetOutputPrefType(0, encoderOutputType);
     if (SUCCEEDED(hr))
         hr = encoderNode->SetInputPrefType(0, encoderInputType);
-
-    if (SUCCEEDED(hr) && decoderNode) hr = topology->AddNode(decoderNode);
-    if (SUCCEEDED(hr)) hr = topology->AddNode(encoderNode);
+    if (SUCCEEDED(hr))
+        hr = topology->AddNode(encoderNode);
 
     bool disconnected = false;
-    bool sourceToDecoderConnected = false;
-    bool decoderToEncoderConnected = false;
+    bool sourceToEncoderConnected = false;
     bool encoderToSinkConnected = false;
+
     if (SUCCEEDED(hr)) {
         hr = videoSourceNode->DisconnectOutput(sourceOutputIndex);
         disconnected = SUCCEEDED(hr);
     }
     if (SUCCEEDED(hr)) {
-        hr = videoSourceNode->ConnectOutput(
-            sourceOutputIndex, decoderNode ? decoderNode : encoderNode, 0);
-        sourceToDecoderConnected = SUCCEEDED(hr);
-    }
-    if (SUCCEEDED(hr) && decoderNode) {
-        hr = decoderNode->ConnectOutput(0, encoderNode, 0);
-        decoderToEncoderConnected = SUCCEEDED(hr);
+        hr = videoSourceNode->ConnectOutput(sourceOutputIndex, encoderNode, 0);
+        sourceToEncoderConnected = SUCCEEDED(hr);
     }
     if (SUCCEEDED(hr)) {
         hr = encoderNode->ConnectOutput(0, downstreamNode, downstreamInputIndex);
         encoderToSinkConnected = SUCCEEDED(hr);
     }
 
-    // Roll back partial wiring if any connection step fails.
+    // Restore the original source-to-sink connection if wiring fails.
     if (FAILED(hr)) {
         if (encoderToSinkConnected) encoderNode->DisconnectOutput(0);
-        if (decoderToEncoderConnected) decoderNode->DisconnectOutput(0);
-        if (sourceToDecoderConnected)
+        if (sourceToEncoderConnected)
             videoSourceNode->DisconnectOutput(sourceOutputIndex);
         if (disconnected)
             videoSourceNode->ConnectOutput(
                 sourceOutputIndex, downstreamNode, downstreamInputIndex);
     }
 
-    if (decoderInputType) decoderInputType->Release();
     SafeRelease(&encoderNode);
-    SafeRelease(&decoderNode);
     SafeRelease(&encoderOutputType);
     SafeRelease(&encoderInputType);
-    SafeRelease(&decoderOutputType);
     SafeRelease(&downstreamNode);
     SafeRelease(&videoSourceNode);
 
-    if (decoderActivations) {
-        for (UINT32 i = 0; i < decoderCount; ++i) SafeRelease(&decoderActivations[i]);
-        CoTaskMemFree(decoderActivations);
-    }
     for (UINT32 i = 0; i < activationCount; ++i) SafeRelease(&activations[i]);
     CoTaskMemFree(activations);
-
     return hr;
 }
 
