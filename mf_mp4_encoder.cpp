@@ -341,6 +341,58 @@ static void ReportResolvedTopologyHardware(IMFMediaEvent *event) {
     SafeRelease(&topology);
 }
 
+static void ReportHardwareVideoEncoders(REFGUID outputSubtype, PCWSTR codecName) {
+    MFT_REGISTER_TYPE_INFO outputType = { MFMediaType_Video, outputSubtype };
+    IMFActivate **activations = nullptr;
+    UINT32 count = 0;
+
+    HRESULT hr = MFTEnumEx(
+        MFT_CATEGORY_VIDEO_ENCODER,
+        MFT_ENUM_FLAG_HARDWARE,
+        nullptr,
+        &outputType,
+        &activations,
+        &count);
+
+    if (FAILED(hr)) {
+        std::wprintf(L"Hardware %ls encoders: enumeration failed (HRESULT 0x%08lX).\n",
+                     codecName, static_cast<unsigned long>(hr));
+    } else if (count == 0) {
+        std::wprintf(L"Hardware %ls encoders: none registered with Media Foundation.\n",
+                     codecName);
+    } else {
+        std::wprintf(L"Hardware %ls encoders registered with Media Foundation: %u\n",
+                     codecName, count);
+
+        for (UINT32 i = 0; i < count; ++i) {
+            LPWSTR name = nullptr;
+            UINT32 nameLength = 0;
+            GUID clsid = GUID_NULL;
+            WCHAR clsidText[64] = {};
+
+            HRESULT nameHr = activations[i]->GetAllocatedString(
+                MFT_FRIENDLY_NAME_Attribute, &name, &nameLength);
+            HRESULT clsidHr = activations[i]->GetGUID(
+                MFT_TRANSFORM_CLSID_Attribute, &clsid);
+
+            std::wprintf(L"  - %ls", SUCCEEDED(nameHr) && name ? name : L"(unnamed encoder)");
+
+            if (SUCCEEDED(clsidHr) && StringFromGUID2(clsid, clsidText, ARRAYSIZE(clsidText)) > 0) {
+                std::wprintf(L"  CLSID: %ls", clsidText);
+            }
+            std::wprintf(L"\n");
+
+            if (name) CoTaskMemFree(name);
+            SafeRelease(&activations[i]);
+        }
+    }
+
+    if (activations) {
+        for (UINT32 i = 0; i < count; ++i) SafeRelease(&activations[i]);
+        CoTaskMemFree(activations);
+    }
+}
+
 static HRESULT RunSession(Session *session, MFTIME duration) {
     unsigned last = 0;
     for (;;) {
@@ -427,7 +479,7 @@ int wmain(int argc, wchar_t **argv) {
     if (hr == RPC_E_CHANGED_MODE) hr = S_OK;
     if (SUCCEEDED(hr)) hr = MFStartup(MF_VERSION);
     if (SUCCEEDED(hr)) {
-        std::wprintf(L"Input : %ls\nOutput: %ls\n", argv[1], argv[2]);
+        std::wprintf(L"Input : %ls\nOutput: %ls\n", argv[1], argv[2]);\n        ReportHardwareVideoEncoders(MFVideoFormat_HEVC, L"HEVC");\n        ReportHardwareVideoEncoders(MFVideoFormat_H264, L"H.264");
         hr = EncodeFile(argv[1], argv[2], 1, 5);
         MFShutdown();
     }
