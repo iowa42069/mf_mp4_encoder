@@ -274,22 +274,22 @@ static HRESULT ListEncoderGroup(DWORD flags, const wchar_t *label) {
     HRESULT hr = MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, flags, nullptr, nullptr,
                            &activations, &count);
     if (FAILED(hr)) {
-        std::wprintf(L"\\n%ls: enumeration failed (HRESULT 0x%08lX)\\n",
+        std::wprintf(L"\n%ls: enumeration failed (HRESULT 0x%08lX)\n",
                      label, static_cast<unsigned long>(hr));
         return hr;
     }
 
-    std::wprintf(L"\\n%ls (%u):\\n", label, count);
+    std::wprintf(L"\n%ls (%u):\n", label, count);
     for (UINT32 i = 0; i < count; ++i) {
         WCHAR *name = nullptr;
         UINT32 length = 0;
         HRESULT nameHr = activations[i]->GetAllocatedString(
             MFT_FRIENDLY_NAME_Attribute, &name, &length);
         if (SUCCEEDED(nameHr) && name) {
-            std::wprintf(L"  %ls\\n", name);
+            std::wprintf(L"  %ls\n", name);
             CoTaskMemFree(name);
         } else {
-            std::wprintf(L"  (unnamed encoder)\\n");
+            std::wprintf(L"  (unnamed encoder)\n");
         }
         activations[i]->Release();
     }
@@ -298,7 +298,7 @@ static HRESULT ListEncoderGroup(DWORD flags, const wchar_t *label) {
 }
 
 static HRESULT ListEncoders() {
-    std::wprintf(L"Media Foundation video encoders\\n");
+    std::wprintf(L"Media Foundation video encoders\n");
     HRESULT hardwareHr = ListEncoderGroup(MFT_ENUM_FLAG_HARDWARE, L"Hardware encoders");
     HRESULT softwareHr = ListEncoderGroup(
         MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_ASYNCMFT | MFT_ENUM_FLAG_LOCALMFT,
@@ -338,7 +338,7 @@ int wmain(int argc, wchar_t **argv) {
         }
         if (comInitialized) CoUninitialize();
         if (FAILED(listHr)) {
-            std::fwprintf(stderr, L"\\nEncoder enumeration failed: HRESULT 0x%08lX\\n",
+            std::fwprintf(stderr, L"\nEncoder enumeration failed: HRESULT 0x%08lX\n",
                           static_cast<unsigned long>(listHr));
             return 1;
         }
