@@ -182,7 +182,7 @@ static HRESULT CreateVideoAttributes(const EncodeOptions &options,
 
     if (SUCCEEDED(hr)) {
         std::fwprintf(stderr,
-            L"Selected video output type: %ux%u, %u/%u fps, PAR %u:%u, interlace mode %u.\\n",
+            L"Selected video output type: %ux%u, %u/%u fps, PAR %u:%u, interlace mode %u.\n",
             outputWidth, outputHeight, outputFpsNum, outputFpsDen,
             parNum, parDen, interlaceMode);
         *out = a;
