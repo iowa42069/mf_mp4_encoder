@@ -45,6 +45,13 @@ struct IMFTranscodeProfile : public IUnknown {
 
 template<class T> static void SafeRelease(T **p) { if (p && *p) { (*p)->Release(); *p = nullptr; } }
 
+// Some MinGW-w64 header versions omit this Media Foundation attribute GUID.
+// Value from the Windows SDK definition of MF_TOPOLOGY_HARDWARE_MODE.
+static const GUID kMFTopologyHardwareModeAttribute = {
+    0xd2d362fd, 0x4e4f, 0x4191,
+    { 0xa5, 0x79, 0xc6, 0x18, 0xb6, 0x67, 0x06, 0xaf }
+};
+
 struct VideoProfile { UINT32 profile, fpsNum, fpsDen, width, height, bitrate; };
 struct AudioProfile { UINT32 rate, channels, bits, bytesPerSec, aacProfile; };
 
@@ -421,7 +428,7 @@ static HRESULT EncodeFile(PCWSTR input, PCWSTR output, unsigned audioIndex, unsi
     if (SUCCEEDED(hr)) hr = MFCreateTranscodeTopology(source, output, profile, &topology);
     // Explicitly enable hardware MFTs on the topology before passing it to the Media Session.
     if (SUCCEEDED(hr)) hr = topology->SetUINT32(
-        MF_TOPOLOGY_HARDWARE_MODE,
+        kMFTopologyHardwareModeAttribute,
         MFTOPOLOGY_HWMODE_USE_HARDWARE);
     if (SUCCEEDED(hr)) hr = Session::Create(&session);
     if (SUCCEEDED(hr)) hr = session->Start(topology);
