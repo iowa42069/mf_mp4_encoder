@@ -371,6 +371,24 @@ static void DumpMediaTypeDetails(const wchar_t *label, IMFMediaType *type) {
         std::fwprintf(stderr, L", interlace=%u", interlace);
     if (SUCCEEDED(type->GetUINT32(MF_MT_AVG_BITRATE, &bitrate)))
         std::fwprintf(stderr, L", bitrate=%u", bitrate);
+
+    if (SUCCEEDED(majorHr) && major == MFMediaType_Video) {
+        UINT32 profile = 0, stride = 0, range = 0;
+        UINT32 parNum = 0, parDen = 0;
+        HRESULT profileHr = type->GetUINT32(MF_MT_MPEG2_PROFILE, &profile);
+        HRESULT strideHr = type->GetUINT32(MF_MT_DEFAULT_STRIDE, &stride);
+        HRESULT rangeHr = type->GetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, &range);
+        HRESULT parHr = MFGetAttributeRatio(type, MF_MT_PIXEL_ASPECT_RATIO,
+                                            &parNum, &parDen);
+        std::fwprintf(stderr, L", profile=%ls", SUCCEEDED(profileHr) ? L"present" : L"MISSING");
+        if (SUCCEEDED(profileHr)) std::fwprintf(stderr, L"(%u)", profile);
+        std::fwprintf(stderr, L", PAR=%ls", SUCCEEDED(parHr) ? L"present" : L"MISSING");
+        if (SUCCEEDED(parHr)) std::fwprintf(stderr, L"(%u:%u)", parNum, parDen);
+        std::fwprintf(stderr, L", default_stride=%ls", SUCCEEDED(strideHr) ? L"present" : L"MISSING");
+        if (SUCCEEDED(strideHr)) std::fwprintf(stderr, L"(0x%08X)", stride);
+        std::fwprintf(stderr, L", nominal_range=%ls", SUCCEEDED(rangeHr) ? L"present" : L"MISSING");
+        if (SUCCEEDED(rangeHr)) std::fwprintf(stderr, L"(%u)", range);
+    }
     std::fwprintf(stderr, L"\n");
 }
 
