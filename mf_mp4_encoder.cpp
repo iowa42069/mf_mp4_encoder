@@ -147,6 +147,8 @@ static HRESULT CreateTranscodeProfile(unsigned audioIndex, unsigned videoIndex, 
     return hr;
 }
 
+static void ReportResolvedTopologyHardware(IMFMediaEvent *event);
+
 class Session final : public IMFAsyncCallback {
 public:
     Session() : refs_(1), session_(nullptr), clock_(nullptr), event_(nullptr), status_(S_OK), closed_(false) {}
