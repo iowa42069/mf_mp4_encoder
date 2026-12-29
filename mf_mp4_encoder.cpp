@@ -412,7 +412,13 @@ static void DumpTransformObject(IMFTopologyNode *node) {
     }
 
     IMFTransform *transform = nullptr;
-    hr = object->QueryInterface(IID_PPV_ARGS(&transform));
+    // Topology transform nodes normally store IMFActivate, not IMFTransform.
+    // Activate the registered MFT before querying its stream types.
+    if (activation) {
+        hr = activation->ActivateObject(IID_PPV_ARGS(&transform));
+    } else {
+        hr = object->QueryInterface(IID_PPV_ARGS(&transform));
+    }
     if (SUCCEEDED(hr) && transform) {
         IMFAttributes *attributes = nullptr;
         if (SUCCEEDED(transform->GetAttributes(&attributes)) && attributes) {
@@ -502,6 +508,7 @@ static void DumpTransformObject(IMFTopologyNode *node) {
     }
 
     SafeRelease(&transform);
+    if (activation) activation->ShutdownObject();
     SafeRelease(&activation);
     SafeRelease(&object);
 }
