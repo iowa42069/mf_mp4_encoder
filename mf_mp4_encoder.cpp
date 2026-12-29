@@ -309,7 +309,8 @@ static HRESULT ListEncoders() {
 static void Usage() {
     std::fwprintf(stderr,
         L"MF MP4 Encoder (Media Foundation)\n\n"
-        L"Usage: mfmp4.exe input-file output.mp4 [audio-profile] [video-profile]\n\n"
+        L"Usage: mfmp4.exe input-file output.mp4 [audio-profile] [video-profile]\n"
+        L"       mfmp4.exe -encoders\n\n"
         L"Audio profiles (default 1):\n"
         L"  0  96 kHz stereo AAC, 192 kb/s\n"
         L"  1  48 kHz stereo AAC, 192 kb/s\n"
