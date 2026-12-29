@@ -267,6 +267,45 @@ static HRESULT EncodeFile(PCWSTR input, PCWSTR output, unsigned audioIndex, unsi
     return hr;
 }
 
+
+static HRESULT ListEncoderGroup(DWORD flags, const wchar_t *label) {
+    IMFActivate **activations = nullptr;
+    UINT32 count = 0;
+    HRESULT hr = MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, flags, nullptr, nullptr,
+                           &activations, &count);
+    if (FAILED(hr)) {
+        std::wprintf(L"\\n%s: enumeration failed (HRESULT 0x%08lX)\\n",
+                     label, static_cast<unsigned long>(hr));
+        return hr;
+    }
+
+    std::wprintf(L"\\n%s (%u):\\n", label, count);
+    for (UINT32 i = 0; i < count; ++i) {
+        WCHAR *name = nullptr;
+        UINT32 length = 0;
+        HRESULT nameHr = activations[i]->GetAllocatedString(
+            MFT_FRIENDLY_NAME_Attribute, &name, &length);
+        if (SUCCEEDED(nameHr) && name) {
+            std::wprintf(L"  %ls\\n", name);
+            CoTaskMemFree(name);
+        } else {
+            std::wprintf(L"  (unnamed encoder)\\n");
+        }
+        activations[i]->Release();
+    }
+    CoTaskMemFree(activations);
+    return S_OK;
+}
+
+static HRESULT ListEncoders() {
+    std::wprintf(L"Media Foundation video encoders\\n");
+    HRESULT hardwareHr = ListEncoderGroup(MFT_ENUM_FLAG_HARDWARE, L"Hardware encoders");
+    HRESULT softwareHr = ListEncoderGroup(
+        MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_ASYNCMFT | MFT_ENUM_FLAG_LOCALMFT,
+        L"Software / local encoders");
+    return FAILED(hardwareHr) ? hardwareHr : softwareHr;
+}
+
 static void Usage() {
     std::fwprintf(stderr,
         L"MF MP4 Encoder (Media Foundation)\n\n"
@@ -287,6 +326,24 @@ static void Usage() {
 }
 
 int wmain(int argc, wchar_t **argv) {
+    if (argc == 2 && _wcsicmp(argv[1], L"-encoders") == 0) {
+        HRESULT listHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        bool comInitialized = SUCCEEDED(listHr);
+        if (listHr == RPC_E_CHANGED_MODE) listHr = S_OK;
+        if (SUCCEEDED(listHr)) listHr = MFStartup(MF_VERSION);
+        if (SUCCEEDED(listHr)) {
+            listHr = ListEncoders();
+            MFShutdown();
+        }
+        if (comInitialized) CoUninitialize();
+        if (FAILED(listHr)) {
+            std::fwprintf(stderr, L"\\nEncoder enumeration failed: HRESULT 0x%08lX\\n",
+                          static_cast<unsigned long>(listHr));
+            return 1;
+        }
+        return 0;
+    }
+
     if (argc < 3 || argc > 5) { Usage(); return 2; }
     unsigned audio = 1, video = 5;
     if (argc >= 4) audio = static_cast<unsigned>(wcstoul(argv[3], nullptr, 10));
