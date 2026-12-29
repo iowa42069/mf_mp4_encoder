@@ -341,35 +341,6 @@ static HRESULT EncodeFile(PCWSTR input, PCWSTR output, unsigned audioIndex, unsi
 }
 
 
-static HRESULT ListEncoderGroup(DWORD flags, const wchar_t *label) {
-    IMFActivate **activations = nullptr;
-    UINT32 count = 0;
-    HRESULT hr = MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, flags, nullptr, nullptr,
-                           &activations, &count);
-    if (FAILED(hr)) {
-        std::wprintf(L"\n%ls: enumeration failed (HRESULT 0x%08lX)\n",
-                     label, static_cast<unsigned long>(hr));
-        return hr;
-    }
-
-    std::wprintf(L"\n%ls (%u):\n", label, count);
-    for (UINT32 i = 0; i < count; ++i) {
-        WCHAR *name = nullptr;
-        UINT32 length = 0;
-        HRESULT nameHr = activations[i]->GetAllocatedString(
-            MFT_FRIENDLY_NAME_Attribute, &name, &length);
-        if (SUCCEEDED(nameHr) && name) {
-            std::wprintf(L"  %ls\n", name);
-            CoTaskMemFree(name);
-        } else {
-            std::wprintf(L"  (unnamed encoder)\n");
-        }
-        activations[i]->Release();
-    }
-    CoTaskMemFree(activations);
-    return S_OK;
-}
-
 static HRESULT ListEncoders() {
     const struct { const GUID *subtype; bool hardware; const wchar_t *alias; const wchar_t *description; } groups[] = {
         { &MFVideoFormat_H264, false, L"h264", L"H.264 software" },
