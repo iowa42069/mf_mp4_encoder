@@ -309,8 +309,9 @@ public:
         }
         if (FAILED(eventStatus)) {
             const wchar_t *eventName =
-                (type == MESourceSeeked) ? L"MESourceSeeked" :
+                (type == MESessionTopologySet) ? L"MESessionTopologySet" :
                 (type == MESessionTopologyStatus) ? L"MESessionTopologyStatus" :
+                (type == MESourceSeeked) ? L"MESourceSeeked" :
                 L"Media Foundation event";
             std::fwprintf(stderr,
                 L"%ls (event %u) failed: HRESULT 0x%08lX\n",
