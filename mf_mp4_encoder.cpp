@@ -271,35 +271,35 @@ static bool ParseProfileIndex(PCWSTR text, unsigned limit, unsigned *out) {
     if (!text || !*text || !out) return false;
     wchar_t *end = nullptr;
     const unsigned long value = wcstoul(text, &end, 10);
-    if (end == text || *end != L'\\0' || value >= limit) return false;
+    if (end == text || *end != L'\0' || value >= limit) return false;
     *out = static_cast<unsigned>(value);
     return true;
 }
 
 static void Usage() {
     std::fwprintf(stderr,
-        L"MF MP4 Encoder (Media Foundation)\\n\\n"
-        L"Usage: mfmp4.exe input-file output.mp4 [options]\\n\\n"
-        L"Codec options (software encoders):\\n"
-        L"  -c:v h264       H.264 video (default)\\n"
-        L"  -c:a aac        AAC audio (default)\\n\\n"
-        L"Profile options (use the original tested Media Foundation profiles):\\n"
-        L"  -profile:v N    Video profile 0-6 (default 5)\\n"
-        L"  -profile:a N    Audio profile 0-3 (default 1)\\n"
-        L"  -h, --help      Show this help\\n\\n"
-        L"Video profiles:\\n"
-        L"  0  H.264 Baseline, 176x144, 15 fps, 128 kb/s\\n"
-        L"  1  H.264 Baseline, 352x288, 15 fps, 384 kb/s\\n"
-        L"  2  H.264 Baseline, 352x288, 30 fps, 384 kb/s\\n"
-        L"  3  H.264 Baseline, 320x240, 29.97 fps, 529 kb/s\\n"
-        L"  4  H.264 Baseline, 720x576, 15 fps, 4 Mb/s\\n"
-        L"  5  H.264 Main, 720x576, 25 fps, 10 Mb/s\\n"
-        L"  6  H.264 Main, 352x288, 30 fps, 10 Mb/s\\n\\n"
-        L"Audio profiles:\\n"
-        L"  0  96 kHz stereo AAC, 192 kb/s\\n"
-        L"  1  48 kHz stereo AAC, 192 kb/s\\n"
-        L"  2  44.1 kHz stereo AAC, 128 kb/s\\n"
-        L"  3  44.1 kHz stereo AAC,  96 kb/s\\n");
+        L"MF MP4 Encoder (Media Foundation)\n\n"
+        L"Usage: mfmp4.exe input-file output.mp4 [options]\n\n"
+        L"Codec options (software encoders):\n"
+        L"  -c:v h264       H.264 video (default)\n"
+        L"  -c:a aac        AAC audio (default)\n\n"
+        L"Profile options (use the original tested Media Foundation profiles):\n"
+        L"  -profile:v N    Video profile 0-6 (default 5)\n"
+        L"  -profile:a N    Audio profile 0-3 (default 1)\n"
+        L"  -h, --help      Show this help\n\n"
+        L"Video profiles:\n"
+        L"  0  H.264 Baseline, 176x144, 15 fps, 128 kb/s\n"
+        L"  1  H.264 Baseline, 352x288, 15 fps, 384 kb/s\n"
+        L"  2  H.264 Baseline, 352x288, 30 fps, 384 kb/s\n"
+        L"  3  H.264 Baseline, 320x240, 29.97 fps, 529 kb/s\n"
+        L"  4  H.264 Baseline, 720x576, 15 fps, 4 Mb/s\n"
+        L"  5  H.264 Main, 720x576, 25 fps, 10 Mb/s\n"
+        L"  6  H.264 Main, 352x288, 30 fps, 10 Mb/s\n\n"
+        L"Audio profiles:\n"
+        L"  0  96 kHz stereo AAC, 192 kb/s\n"
+        L"  1  48 kHz stereo AAC, 192 kb/s\n"
+        L"  2  44.1 kHz stereo AAC, 128 kb/s\n"
+        L"  3  44.1 kHz stereo AAC,  96 kb/s\n");
 }
 
 int wmain(int argc, wchar_t **argv) {
@@ -313,7 +313,7 @@ int wmain(int argc, wchar_t **argv) {
     unsigned audio = 1, video = 5;
     for (int i = 3; i < argc; ++i) {
         if (i + 1 >= argc) {
-            std::fwprintf(stderr, L"Missing value for option: %ls\\n", argv[i]);
+            std::fwprintf(stderr, L"Missing value for option: %ls\n", argv[i]);
             Usage();
             return 2;
         }
@@ -323,27 +323,27 @@ int wmain(int argc, wchar_t **argv) {
         if (_wcsicmp(option, L"-c:v") == 0) {
             if (_wcsicmp(value, L"h264") != 0) {
                 std::fwprintf(stderr,
-                    L"Unsupported video codec: %ls (currently supported: h264)\\n", value);
+                    L"Unsupported video codec: %ls (currently supported: h264)\n", value);
                 return 2;
             }
         } else if (_wcsicmp(option, L"-c:a") == 0) {
             if (_wcsicmp(value, L"aac") != 0) {
                 std::fwprintf(stderr,
-                    L"Unsupported audio codec: %ls (currently supported: aac)\\n", value);
+                    L"Unsupported audio codec: %ls (currently supported: aac)\n", value);
                 return 2;
             }
         } else if (_wcsicmp(option, L"-profile:v") == 0) {
             if (!ParseProfileIndex(value, ARRAYSIZE(kVideoProfiles), &video)) {
-                std::fwprintf(stderr, L"Invalid video profile: %ls\\n", value);
+                std::fwprintf(stderr, L"Invalid video profile: %ls\n", value);
                 return 2;
             }
         } else if (_wcsicmp(option, L"-profile:a") == 0) {
             if (!ParseProfileIndex(value, ARRAYSIZE(kAudioProfiles), &audio)) {
-                std::fwprintf(stderr, L"Invalid audio profile: %ls\\n", value);
+                std::fwprintf(stderr, L"Invalid audio profile: %ls\n", value);
                 return 2;
             }
         } else {
-            std::fwprintf(stderr, L"Unknown option: %ls\\n", option);
+            std::fwprintf(stderr, L"Unknown option: %ls\n", option);
             Usage();
             return 2;
         }
