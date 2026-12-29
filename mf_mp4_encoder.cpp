@@ -248,7 +248,69 @@ static HRESULT RunSession(Session *session, MFTIME duration) {
     }
 }
 
-static HRESULT EncodeFile(PCWSTR input, PCWSTR output, unsigned audioIndex, unsigned videoIndex) {
+
+static HRESULT EnumerateH264Encoders(bool hardware, IMFActivate ***out, UINT32 *count) {
+    if (!out || !count) return E_POINTER;
+    *out = nullptr;
+    *count = 0;
+    MFT_REGISTER_TYPE_INFO outputType = { MFMediaType_Video, MFVideoFormat_H264 };
+    DWORD flags = hardware
+        ? MFT_ENUM_FLAG_HARDWARE
+        : (MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_ASYNCMFT | MFT_ENUM_FLAG_LOCALMFT);
+    return MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, flags, nullptr, &outputType, out, count);
+}
+
+static HRESULT SelectH264Encoder(IMFTopology *topology, PCWSTR alias) {
+    if (!topology || !alias) return E_POINTER;
+    bool hardware = false;
+    if (_wcsicmp(alias, L"h264_hw") == 0) hardware = true;
+    else if (_wcsicmp(alias, L"h264") != 0) return E_INVALIDARG;
+
+    IMFActivate **activations = nullptr;
+    UINT32 count = 0;
+    HRESULT hr = EnumerateH264Encoders(hardware, &activations, &count);
+    if (FAILED(hr)) return hr;
+    if (count == 0) {
+        CoTaskMemFree(activations);
+        return MF_E_TOPO_CODEC_NOT_FOUND;
+    }
+
+    IMFTopologyNode *videoEncoderNode = nullptr;
+    WORD nodeCount = 0;
+    hr = topology->GetNodeCount(&nodeCount);
+    for (WORD i = 0; SUCCEEDED(hr) && i < nodeCount; ++i) {
+        IMFTopologyNode *node = nullptr;
+        MF_TOPOLOGY_TYPE nodeType = MF_TOPOLOGY_MAX;
+        hr = topology->GetNode(i, &node);
+        if (SUCCEEDED(hr)) hr = node->GetNodeType(&nodeType);
+        if (SUCCEEDED(hr) && nodeType == MF_TOPOLOGY_TRANSFORM_NODE) {
+            IMFMediaType *outputType = nullptr;
+            HRESULT typeHr = node->GetOutputPrefType(0, &outputType);
+            if (SUCCEEDED(typeHr)) {
+                GUID major = GUID_NULL, subtype = GUID_NULL;
+                typeHr = outputType->GetGUID(MF_MT_MAJOR_TYPE, &major);
+                if (SUCCEEDED(typeHr)) typeHr = outputType->GetGUID(MF_MT_SUBTYPE, &subtype);
+                if (SUCCEEDED(typeHr) && major == MFMediaType_Video && subtype == MFVideoFormat_H264) {
+                    videoEncoderNode = node;
+                    videoEncoderNode->AddRef();
+                }
+            }
+            SafeRelease(&outputType);
+        }
+        SafeRelease(&node);
+        if (videoEncoderNode) break;
+    }
+
+    if (SUCCEEDED(hr) && !videoEncoderNode) hr = MF_E_TOPO_CODEC_NOT_FOUND;
+    if (SUCCEEDED(hr)) hr = videoEncoderNode->SetObject(activations[0]);
+
+    SafeRelease(&videoEncoderNode);
+    for (UINT32 i = 0; i < count; ++i) activations[i]->Release();
+    CoTaskMemFree(activations);
+    return hr;
+}
+
+static HRESULT EncodeFile(PCWSTR input, PCWSTR output, unsigned audioIndex, unsigned videoIndex, PCWSTR encoderAlias) {
     IMFMediaSource *source = nullptr;
     IMFTranscodeProfile *profile = nullptr;
     IMFTopology *topology = nullptr;
@@ -258,6 +320,7 @@ static HRESULT EncodeFile(PCWSTR input, PCWSTR output, unsigned audioIndex, unsi
     if (SUCCEEDED(hr)) hr = GetSourceDuration(source, &duration);
     if (SUCCEEDED(hr)) hr = CreateTranscodeProfile(audioIndex, videoIndex, &profile);
     if (SUCCEEDED(hr)) hr = MFCreateTranscodeTopology(source, output, profile, &topology);
+    if (SUCCEEDED(hr) && encoderAlias && *encoderAlias) hr = SelectH264Encoder(topology, encoderAlias);
     if (SUCCEEDED(hr)) hr = Session::Create(&session);
     if (SUCCEEDED(hr)) hr = session->Start(topology);
     if (SUCCEEDED(hr)) hr = RunSession(session, duration);
@@ -298,19 +361,41 @@ static HRESULT ListEncoderGroup(DWORD flags, const wchar_t *label) {
 }
 
 static HRESULT ListEncoders() {
-    std::wprintf(L"Media Foundation video encoders\n");
-    HRESULT hardwareHr = ListEncoderGroup(MFT_ENUM_FLAG_HARDWARE, L"Hardware encoders");
-    HRESULT softwareHr = ListEncoderGroup(
-        MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_ASYNCMFT | MFT_ENUM_FLAG_LOCALMFT,
-        L"Software / local encoders");
-    return FAILED(hardwareHr) ? hardwareHr : softwareHr;
+    const struct { bool hardware; const wchar_t *alias; const wchar_t *description; } groups[] = {
+        { false, L"h264", L"software" },
+        { true,  L"h264_hw", L"hardware" }
+    };
+    std::wprintf(L"Selectable H.264 encoders (pass an alias as the final argument):\n");
+    for (const auto &group : groups) {
+        IMFActivate **activations = nullptr;
+        UINT32 count = 0;
+        HRESULT hr = EnumerateH264Encoders(group.hardware, &activations, &count);
+        if (FAILED(hr)) return hr;
+        std::wprintf(L"\n%ls (%ls): %u found\n", group.alias, group.description, count);
+        for (UINT32 i = 0; i < count; ++i) {
+            WCHAR *name = nullptr;
+            UINT32 length = 0;
+            if (SUCCEEDED(activations[i]->GetAllocatedString(MFT_FRIENDLY_NAME_Attribute, &name, &length)) && name) {
+                std::wprintf(L"  %ls\n", name);
+                CoTaskMemFree(name);
+            } else {
+                std::wprintf(L"  (unnamed encoder)\n");
+            }
+            activations[i]->Release();
+        }
+        CoTaskMemFree(activations);
+    }
+    return S_OK;
 }
 
 static void Usage() {
     std::fwprintf(stderr,
         L"MF MP4 Encoder (Media Foundation)\n\n"
-        L"Usage: mfmp4.exe input-file output.mp4 [audio-profile] [video-profile]\n"
+        L"Usage: mfmp4.exe input-file output.mp4 [audio-profile] [video-profile] [h264|h264_hw]\n"
         L"       mfmp4.exe -encoders\n\n"
+        L"Encoder selection (optional; default is automatic):\n"
+        L"  h264     H.264 software encoder\n"
+        L"  h264_hw  H.264 hardware encoder\n\n"
         L"Audio profiles (default 1):\n"
         L"  0  96 kHz stereo AAC, 192 kb/s\n"
         L"  1  48 kHz stereo AAC, 192 kb/s\n"
@@ -345,7 +430,7 @@ int wmain(int argc, wchar_t **argv) {
         return 0;
     }
 
-    if (argc < 3 || argc > 5) { Usage(); return 2; }
+    if (argc < 3 || argc > 6) { Usage(); return 2; }
     unsigned audio = 1, video = 5;
     if (argc >= 4) audio = static_cast<unsigned>(wcstoul(argv[3], nullptr, 10));
     if (argc >= 5) video = static_cast<unsigned>(wcstoul(argv[4], nullptr, 10));
@@ -357,7 +442,7 @@ int wmain(int argc, wchar_t **argv) {
     if (SUCCEEDED(hr)) hr = MFStartup(MF_VERSION);
     if (SUCCEEDED(hr)) {
         std::wprintf(L"Input : %ls\nOutput: %ls\n", argv[1], argv[2]);
-        hr = EncodeFile(argv[1], argv[2], audio, video);
+        hr = EncodeFile(argv[1], argv[2], audio, video, argc >= 6 ? argv[5] : nullptr);
         MFShutdown();
     }
     if (comInitialized) CoUninitialize();
