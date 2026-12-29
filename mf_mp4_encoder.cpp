@@ -7,18 +7,36 @@
 #include <mfidl.h>
 #include <mferror.h>
 #include <wmcodecdsp.h>
+#include <codecapi.h>
 #include <cstdio>
 #include <cwchar>
 #include <cstdlib>
 #include <new>
 #include <cstdint>
 
+// MinGW-w64 currently forward-declares IMFTranscodeProfile in mfidl.h
+// without providing its C++ interface definition. The interface IID and
+// vtable order below match the Windows Media Foundation definition.
+#ifndef __IMFTranscodeProfile_INTERFACE_DEFINED__
+#define __IMFTranscodeProfile_INTERFACE_DEFINED__
+struct IMFTranscodeProfile : public IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE SetAudioAttributes(IMFAttributes *attrs) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetAudioAttributes(IMFAttributes **attrs) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetVideoAttributes(IMFAttributes *attrs) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetVideoAttributes(IMFAttributes **attrs) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetContainerAttributes(IMFAttributes *attrs) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetContainerAttributes(IMFAttributes **attrs) = 0;
+};
+#endif
+
+#ifdef _MSC_VER
 #pragma comment(lib, "mfplat")
 #pragma comment(lib, "mf")
 #pragma comment(lib, "mfuuid")
 #pragma comment(lib, "shlwapi")
 #pragma comment(lib, "ole32")
 #pragma comment(lib, "propsys")
+#endif
 
 #ifndef ARRAYSIZE
 #define ARRAYSIZE(a) (sizeof(a) / sizeof((a)[0]))
